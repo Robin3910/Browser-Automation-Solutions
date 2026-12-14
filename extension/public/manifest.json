@@ -1,0 +1,39 @@
+{
+  "manifest_version": 3,
+  "name": "小红书 AI 互动助手（扩展版）",
+  "version": "0.1.0",
+  "description": "个人使用的小红书内容筛选与受控互动助手。只读模式默认开启，不绕过平台风控。",
+  "minimum_chrome_version": "114",
+  "permissions": [
+    "storage",
+    "alarms",
+    "sidePanel",
+    "activeTab",
+    "scripting"
+  ],
+  "host_permissions": [
+    "https://www.xiaohongshu.com/*",
+    "https://api.deepseek.com/*",
+    "https://api.openai.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://www.xiaohongshu.com/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle",
+      "all_frames": false
+    }
+  ],
+  "side_panel": {
+    "default_path": "panel.html"
+  },
+  "action": {
+    "default_title": "小红书 AI 互动助手"
+  },
+  "icons": {},
+  "web_accessible_resources": []
+}

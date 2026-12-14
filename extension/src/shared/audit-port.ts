@@ -1,0 +1,21 @@
+/**
+ * 扩展版审计接口：与 Node 版 AuditStore 的方法签名保持一致，
+ * 让 src/policy.ts 的 PolicyEngine 无需改动即可复用。
+ */
+import type { AIDecision, ActionOutcome, ActionType } from '../../../src/types';
+
+export interface AuditPort {
+  countActionsToday(action: ActionType): number;
+  lastActionAt(action: ActionType): number | null;
+  saveDecision(runId: string, textHash: string, model: string, promptVersion: string, decision: AIDecision): Promise<void>;
+  saveAction(runId: string, textHash: string, action: ActionType, outcome: ActionOutcome, stateBefore: string | null, stateAfter: string | null, failureReason?: string): Promise<void>;
+  registerPost(card: { title: string; excerpt: string; authorName: string }, textHash: string): Promise<boolean>;
+  saveDraft(runId: string, textHash: string, postTitle: string, noteHref: string | null, draft: string): Promise<void>;
+  updatePostStatus(textHash: string, status: string): Promise<void>;
+  listDrafts(status?: string): Promise<Array<Record<string, unknown>>>;
+  setDraftStatus(id: number, status: 'used' | 'discarded'): Promise<void>;
+  recentActions(limit?: number): Promise<Array<Record<string, unknown>>>;
+  recentRuns(limit?: number): Promise<Array<Record<string, unknown>>>;
+  saveRun(runId: string, stage: number, summary: unknown, startedAt: string): Promise<void>;
+  finishRun(runId: string, summary: unknown): Promise<void>;
+}

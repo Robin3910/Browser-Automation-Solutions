@@ -1,0 +1,46 @@
+{
+  "browser": {
+    "mode": "cdp",
+    "userDataDir": ".profile",
+    "cdpUrl": "http://127.0.0.1:59051",
+    "headless": false
+  },
+  "task": {
+    "stage": 2,
+    "interestTopics": ["AI 工具", "效率工具", "读书笔记"],
+    "excludeKeywords": ["抽奖", "刷单", "代运营"],
+    "maxCardsPerSession": 40,
+    "scrollPauseMs": 2500,
+    "actionPauseMs": 3000,
+    "maxConsecutiveFailures": 3,
+    "blockedPostTypes": ["ad", "giveaway"],
+    "blockingRiskFlags": ["suspected_ad", "sensitive", "insufficient_info", "duplicate"],
+    "favoriteFolder": "默认收藏夹",
+    "maxEmptyScrolls": 4
+  },
+  "ai": {
+    "baseUrl": "https://api.deepseek.com",
+    "model": "deepseek-v4-flash",
+    "apiKeyEnv": "DEEPSEEK_API_KEY",
+    "timeoutMs": 45000,
+    "maxRetries": 2,
+    "dailyCallLimit": 300,
+    "enableScreenshot": false,
+    "extraBody": { "thinking": { "type": "disabled" } },
+    "sendTemperature": true
+  },
+  "thresholds": {
+    "like": 0.7,
+    "favorite": 0.8,
+    "follow": 0.85,
+    "draftComment": 0.75
+  },
+  "minConfidence": 0.6,
+  "actions": {
+    "like": { "enabled": true, "dailyLimit": 30, "cooldownMs": 60000 },
+    "favorite": { "enabled": true, "dailyLimit": 15, "cooldownMs": 120000 },
+    "follow": { "enabled": false, "dailyLimit": 10, "cooldownMs": 300000 }
+  },
+  "server": { "port": 3123 },
+  "dirs": { "dataDir": "data", "artifactsDir": "artifacts", "keepRuns": 3 }
+}

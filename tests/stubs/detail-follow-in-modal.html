@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8" /><title>详情弹窗内关注按钮（带作者信息，易误判作者主页）</title></head>
+<body>
+  <div id="feed"><section class="note-item"><a class="cover" href="/explore/follow1"></a><div class="footer"><a class="title"><span>关注按钮测试</span></a><div class="desc">摘要</div></div></section></div>
+  <div class="interact-container"><div class="buttons engage-bar-style"><div class="left"></div></div></div>
+  <div class="note-modal" style="position:absolute; left:-9999px; width:10px; height:10px;">
+    <div class="user-info"><div class="user-name">测试作者</div></div>
+    <button data-v-1c74e3af="" class="reds-button-new follow-button large outlined follow-button"><span class="reds-button-new-box"><!----><span class="reds-button-new-text">关注</span></span></button>
+  </div>
+  <script>
+    document.querySelector('.cover').addEventListener('click', (e) => { e.preventDefault(); });
+    document.querySelector('.follow-button').addEventListener('click', (e) => {
+      e.currentTarget.classList.add('followed');
+      e.currentTarget.querySelector('.reds-button-new-text').textContent = '已关注';
+      window.__followed = true;
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8" /><title>详情页桩（按 xiaohongshu 真实结构）</title>
+<style>
+  .note-item { border: 1px solid #ddd; margin: 8px; padding: 8px; }
+  .cover { display: block; height: 60px; background: #eee; }
+  .footer .title span { font-weight: bold; }
+  .interact-container { border: 2px solid #ff2442; padding: 8px; }
+  .like-wrapper, .collect-wrapper, .follow-button { cursor: pointer; border: 1px solid #ccc; padding: 4px 8px; }
+  .like-wrapper.like-active { background: #ff2442; color: #fff; }
+  .collect-wrapper.collected { background: #ff2442; color: #fff; }
+  .follow-button.following { background: #ff2442; color: #fff; }
+  .btn.submit[disabled] { opacity: .5; }
+  .close-circle { cursor: pointer; }
+</style>
+</head>
+<body>
+  <div id="feed">
+    <section class="note-item" data-note-id="abc123">
+      <a class="cover" href="/explore/abc123"><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" /></a>
+      <div class="footer"><a class="title"><span>测试帖子标题</span></a><div class="author-wrapper"><a class="author" href="/user/profile/u1"><span class="name">测试作者</span></a></div><div class="desc">摘要</div></div>
+    </section>
+  </div>
+  <div id="detail-mount" style="display:none">
+    <div class="note-detail-follow-btn"><button class="follow-button">关注</button></div>
+    <div class="interact-container">
+      <div class="buttons engage-bar-style"><div class="left">
+        <span class="like-wrapper"><span class="count">0</span></span>
+        <span class="collect-wrapper" id="note-page-collect-board-guide"><span class="count">0</span></span>
+      </div></div>
+      <div class="comment-container"><div class="inner">说点什么...</div></div>
+      <div class="bottom"><div class="right-btn-area"><button class="btn submit gray" disabled>发送</button></div></div>
+    </div>
+    <div class="close-circle"><div class="close">×</div></div>
+  </div>
+  <script>
+    // 模拟 XHS SPA：点击卡片封面 → 弹窗打开；点击关闭 → 弹窗关闭
+    document.querySelector('.cover').addEventListener('click', (e) => {
+      e.preventDefault();
+      document.querySelector('#detail-mount').style.display = 'block';
+      window.__opens = (window.__opens || 0) + 1;
+    });
+    document.querySelector('.close').addEventListener('click', () => {
+      document.querySelector('#detail-mount').style.display = 'none';
+      window.__closes = (window.__closes || 0) + 1;
+    });
+    document.querySelector('.like-wrapper').addEventListener('click', (e) => {
+      e.currentTarget.classList.toggle('like-active');
+    });
+    document.querySelector('.collect-wrapper').addEventListener('click', (e) => {
+      e.currentTarget.classList.toggle('collected');
+    });
+    document.querySelector('.follow-button').addEventListener('click', (e) => {
+      e.currentTarget.classList.add('following');
+      e.currentTarget.textContent = '已关注';
+    });
+    document.querySelector('.comment-container .inner').addEventListener('click', () => {
+      const input = document.createElement('div');
+      input.setAttribute('contenteditable', 'true');
+      input.className = 'content-input';
+      document.querySelector('.interact-container').prepend(input);
+      input.focus();
+      input.addEventListener('input', () => {
+        const btn = document.querySelector('.btn.submit');
+        btn.disabled = !(input.textContent || '').trim();
+        btn.classList.toggle('gray', btn.disabled);
+      });
+      document.querySelector('.btn.submit').addEventListener('click', () => {
+        window.__comment = input.textContent;
+        input.textContent = '';
+      });
+    });
+  </script>
+</body>
+</html>

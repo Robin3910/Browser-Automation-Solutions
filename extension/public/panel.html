@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>小红书 AI 互动助手</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --line:#e5e7eb; --text:#1f2329; --muted:#6b7280;
+          --red:#ff2442; --green:#16a34a; --amber:#d97706; --blue:#2563eb; }
+  * { box-sizing: border-box; }
+  body { width: 380px; margin:0; font-family:-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;
+         background:var(--bg); color:var(--text); font-size:13px; }
+  header { background:#fff; border-bottom:1px solid var(--line); padding:12px 14px; display:flex;
+           align-items:center; gap:8px; position:sticky; top:0; z-index:2; }
+  header h1 { font-size:14px; margin:0; flex:1; }
+  .badge { font-size:11px; padding:2px 8px; border-radius:999px; color:#fff; background:var(--muted); }
+  .badge.running { background:var(--green); } .badge.paused { background:var(--amber); }
+  .badge.finished,.badge.stopped { background:#64748b; } .badge.error { background:var(--red); }
+  .wrap { padding:12px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:10px 12px; margin-bottom:10px; }
+  .card h2 { font-size:12px; margin:0 0 8px; color:var(--muted); font-weight:600; }
+  .row { display:flex; gap:6px; flex-wrap:wrap; }
+  button { border:1px solid var(--line); background:#fff; border-radius:6px; padding:6px 10px;
+           font-size:12px; cursor:pointer; }
+  button:hover { border-color:#cbd5e1; }
+  button.primary { background:var(--red); color:#fff; border-color:var(--red); }
+  button:disabled { opacity:.45; cursor:not-allowed; }
+  label { display:block; font-size:11px; color:var(--muted); margin:6px 0 2px; }
+  input, textarea, select { width:100%; font-size:12px; padding:5px 7px; border:1px solid var(--line);
+                            border-radius:5px; background:#fff; color:var(--text); font-family:inherit; }
+  textarea { resize:vertical; min-height:40px; }
+  .stat { display:grid; grid-template-columns:repeat(4,1fr); gap:5px; }
+  .stat div { background:var(--bg); border-radius:5px; padding:5px; text-align:center; font-size:10px; color:var(--muted); }
+  .stat b { display:block; font-size:15px; color:var(--text); }
+  #events { max-height:220px; overflow-y:auto; font:11px Consolas,monospace; }
+  #events div { padding:2px 0; border-bottom:1px dashed #f1f5f9; word-break:break-all; }
+  .log-header { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+  .log-header h2 { margin:0; margin-right:auto; }
+  .log-actions { display:flex; align-items:center; gap:3px; font-size:11px; color:var(--muted); }
+  .action-switches { display:flex; flex-wrap:wrap; gap:12px; background:var(--bg); border-radius:5px; padding:7px 9px; }
+  .action-switches label { display:flex; align-items:center; gap:4px; margin:0; font-size:12px; }
+  .lv-warn { color:var(--amber); } .lv-error { color:var(--red); } .lv-action { color:var(--green); }
+  .reason { background:#fffbeb; border:1px solid #fde68a; color:#92400e; border-radius:5px;
+            padding:6px 8px; margin-top:6px; display:none; }
+  .draft { border-bottom:1px solid #f1f5f9; padding:6px 0; }
+  .draft .text { margin:4px 0; line-height:1.4; }
+  .draft button { padding:3px 7px; font-size:11px; }
+  details summary { cursor:pointer; font-size:12px; color:var(--muted); }
+  .muted { color:var(--muted); font-size:11px; line-height:1.5; }
+  .warn-text { color:var(--amber); }
+</style>
+</head>
+<body>
+<header>
+  <h1>小红书 AI 互动助手</h1>
+  <span id="state" class="badge idle">idle</span>
+</header>
+<div class="wrap">
+  <div class="card">
+    <h2>任务控制</h2>
+    <div class="row">
+      <button id="run" class="primary">启动任务</button>
+      <button id="pause" disabled>暂停</button>
+      <button id="resume" disabled>恢复</button>
+      <button id="stop" disabled>停止</button>
+    </div>
+    <div id="reason" class="reason"></div>
+    <div id="tabHint" class="muted" style="margin-top:6px;"></div>
+  </div>
+
+  <div class="card">
+    <h2>本次运行</h2>
+    <div class="stat" id="stats"></div>
+  </div>
+
+  <div class="card">
+    <h2>配置</h2>
+    <label>任务阶段（1=只读 2=AI建议 3=受控互动）</label>
+    <select id="stage"><option value="1">1 · 只读探测</option><option value="2">2 · AI 建议</option><option value="3">3 · 受控互动</option></select>
+    <label>扫描卡片数（累计达到后自动结束）</label>
+    <input id="maxCards" type="number" min="1" max="10000" />
+    <label>卡片间隔（毫秒，卡片之间的等待时间；最低 500）</label>
+    <input id="actionPauseMs" type="number" min="500" step="500" />
+    <label>兴趣主题（逗号分隔）</label>
+    <textarea id="topics"></textarea>
+    <label>排除词（逗号分隔）</label>
+    <textarea id="exclude"></textarea>
+    <label>API 密钥（保存在本机浏览器，不会随配置导出）</label>
+    <input id="apiKey" type="password" placeholder="sk-..." />
+    <label>模型</label>
+    <input id="model" />
+    <label style="margin-top:6px;"><strong>自动互动动作开关</strong>（阶段3生效，可自由组合）</label>
+    <div class="action-switches">
+      <label><input id="enableLike" type="checkbox" /> 点赞</label>
+      <label><input id="enableFavorite" type="checkbox" /> 收藏</label>
+      <label><input id="enableFollow" type="checkbox" /> 关注</label>
+      <label><input id="autoComment" type="checkbox" /> 评论</label>
+    </div>
+    <label><input id="enableVision" type="checkbox" /> <strong>图片识别</strong>（把封面图一起发给模型，判断更准；失败自动降级为纯文本）</label>
+    <div class="row" style="margin-top:8px;">
+      <button id="exportAudit">导出审计 JSON</button>
+    </div>
+    <div id="saveHint" class="muted">修改配置后自动保存到本机，下次启动生效。</div>
+  </div>
+
+  <div class="card">
+    <div class="log-header">
+      <h2>实时日志</h2>
+      <label class="log-actions"><input id="autoScroll" type="checkbox" checked /> 自动滚动</label>
+      <button id="scrollBottom">回到底部</button>
+      <button id="copyLogs">复制日志</button>
+      <span id="followHint" class="muted"></span>
+    </div>
+    <div id="events"></div>
+  </div>
+
+  <div class="card">
+    <h2>评论草稿（自动评论开启后也会发布）</h2>
+    <div id="drafts"><div class="muted">暂无草稿</div></div>
+  </div>
+
+  <div class="card">
+    <details>
+      <summary>使用提示与合规说明</summary>
+      <div class="muted" style="margin-top:8px;">
+        1. 先在已登录的小红书标签页保持页面可见；SW 休眠时通过 alarms 每 30 秒推进一步。<br />
+        2. 阶段 1 不调用 AI、不互动；阶段 2 仅判定与草稿；阶段 3 才执行互动，具体执行哪些动作由上面的开关决定（如只点赞+收藏、不关注不评论）。<br />
+        3. 出现验证码、登录失效会暂停，人工处理后点「恢复」。<br />
+        4. 本扩展不绕过平台风控。自动评论依赖页面选择器，页面改版可能失败并暂停。<br />
+        5. 标签页关闭或扩展重载后不自动恢复执行。
+      </div>
+    </details>
+  </div>
+</div>
+<script src="panel.js"></script>
+</body>
+</html>

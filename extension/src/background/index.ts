@@ -1,0 +1,617 @@
+/**
+ * Background Service Worker：调度、AI 判定、策略裁决与审计。
+ * 复用 src/ai.ts（AIClient / DecisionSchema / 提示词）与 src/policy.ts（PolicyEngine）。
+ * MV3 约束：每次 alarm 只推进一步，状态存 storage.session，SW 休眠后可恢复。
+ */
+import { ConfigSchema } from '../../../src/config-schema';
+import type { AppConfig } from '../../../src/config-schema';
+import { AIClient, AIError, PROMPT_VERSION } from '../../../src/ai';
+import { PolicyEngine } from '../../../src/policy';
+import { postTextHash, truncate, nowIso } from '../shared/utils-browser';
+import type { AIDecision, ActionType, AppEvent, FeedCard } from '../../../src/types';
+import type { AuditPort } from '../shared/audit-port';
+import { IDBAuditStore } from '../shared/idb-audit';
+import { appendEvent, emptyState, getConfig, getState, saveState, type PersistedState } from '../shared/storage';
+import type { CollectCardsResponse, ExtMessage } from '../shared/messages';
+
+const store: AuditPort = new IDBAuditStore();
+const ALARM = 'xhs-step';
+let running = false;
+/**
+ * 带竞态保护的保存：step 持有一份旧 state 快照，期间用户可能点了 stop/pause。
+ * 保存前先读 storage，若当前状态已不是 running，说明用户干预过，放弃旧快照写回。
+ * 返回 false 表示调用方应立即中止当前步骤。
+ */
+async function saveStepState(state: PersistedState): Promise<boolean> {
+  const current = await getState().catch(() => null);
+  if (!current || current.state !== 'running') return false;
+  // 用户干预后，保留当前 storage 中的控制字段，只合并业务数据
+  await saveState(state);
+  return true;
+}
+
+function log(state: PersistedState, level: AppEvent['level'], type: string, message: string, data?: Record<string, unknown>): void {
+  const event: AppEvent = { at: nowIso(), level, type, message, data };
+  // 同步写入内存 state，由调用方随后的 saveState 统一持久化，避免 appendEvent 的读写竞态覆盖
+  state.events = [...state.events, event].slice(-150);
+  console.log(`[${level}] ${message}`);
+}
+
+async function activeTab(): Promise<chrome.tabs.Tab | null> {
+  const tabs = await chrome.tabs.query({ url: 'https://www.xiaohongshu.com/*' });
+  return tabs.find((t) => t.active) ?? tabs[0] ?? null;
+}
+
+async function send<T = unknown>(tabId: number, msg: ExtMessage): Promise<T> {
+  return chrome.tabs.sendMessage(tabId, msg) as Promise<T>;
+}
+
+/** 通用超时包装（不写状态，用于启动前探测） */
+function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  return Promise.race([
+    promise,
+    new Promise<never>((_, reject) => setTimeout(() => reject(new Error(message)), ms)),
+  ]);
+}
+
+/** 带超时与明确诊断的 content script 消息发送；失败不会静默 */
+async function sendC<T = unknown>(state: PersistedState, tabId: number, msg: ExtMessage): Promise<T> {
+  try {
+    return await withTimeout(send<T>(tabId, msg), 8000, 'content script 响应超时');
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    const hint = reason.includes('Receiving end does not exist') || reason.includes('Could not establish connection')
+      ? '未检测到内容脚本，请刷新小红书标签页后重试'
+      : reason;
+    state.state = 'paused';
+    state.reason = `与页面通信失败：${hint}`;
+    log(state, 'error', 'content', state.reason);
+    await saveStepState(state);
+    throw new Error(state.reason);
+  }
+}
+
+function buildAI(config: Awaited<ReturnType<typeof getConfig>>): AIClient | null {
+  if (config.task.stage < 2) return null;
+  const key = config.ai.apiKey ?? '';
+  // 扩展中无 process.env；密钥由 side panel 输入存 storage.local
+  if (!key) return null;
+  return new AIClient({
+    baseUrl: config.ai.baseUrl,
+    model: config.ai.model,
+    apiKey: key,
+    timeoutMs: config.ai.timeoutMs,
+    maxRetries: config.ai.maxRetries,
+    extraBody: config.ai.extraBody,
+    sendTemperature: config.ai.sendTemperature,
+  });
+}
+
+/** alarm 回调：只执行一个原子步骤 */
+export async function step(): Promise<void> {
+  if (running) return;
+  running = true;
+  try {
+    const state = await getState();
+    if (!state || state.state !== 'running') return;
+    const config = await getConfig();
+    await (store as IDBAuditStore).refreshCounters();
+    const policy = new PolicyEngine(config, store as never);
+
+    const tab = await activeTab();
+    if (!tab?.id) {
+      log(state, 'warn', 'tab', '未找到小红书标签页，任务暂停');
+      state.state = 'paused'; state.reason = '请打开并停留在一个小红书标签页';
+      await saveStepState(state);
+      return;
+    }
+
+    // 0) 页面状态检查：验证码/登录失效 → 暂停
+    const { state: pageState } = await sendC<{ state: string }>(state, tab.id, { type: 'DETECT_STATE' });
+    if (pageState === 'captcha' || pageState === 'login') {
+      log(state, 'warn', 'pause', `页面状态 ${pageState}，任务暂停等待人工处理`);
+      state.state = 'paused';
+      state.reason = pageState === 'captcha' ? '出现安全验证，请人工处理后恢复' : '登录失效，请手动登录后恢复';
+      await saveStepState(state);
+      return;
+    }
+    if (pageState !== 'feed' && pageState !== 'detail' && pageState !== 'author_page') {
+      log(state, 'warn', 'page', `未知页面状态 ${pageState}，本轮跳过`);
+      return;
+    }
+
+    // ---- 动作状态机：所有互动都在详情页/作者主页执行 ----
+    // 1) 作者主页待关注 → 执行关注
+    if (pageState === 'author_page' && state.pendingFollow) {
+      await handlePendingFollow(state, tab.id);
+      return;
+    }
+
+  // 2) 当前批次已执行完 → 返回信息流，清空状态
+  if (state.activeAction?.done) {
+    await send(tab.id, { type: 'NAVIGATE_BACK' }).catch(() => undefined);
+    state.activeAction = undefined;
+    log(state, 'info', 'nav', '已返回信息流，继续浏览');
+    await saveStepState(state);
+    return;
+  }
+
+  // 3) 有当前批次 → 确保打开详情页，然后一次执行该帖子的全部动作
+  if (state.activeAction) {
+    // 作者主页关注兜底（详情页没找到关注按钮时进入）
+    if (pageState === 'author_page' && state.pendingFollow) {
+      await handlePendingFollow(state, tab.id);
+      return;
+    }
+    if (pageState !== 'detail') {
+      const href = state.activeAction.noteHref;
+      if (!href) {
+        log(state, 'warn', 'action', `帖子无链接，跳过批次：「${truncate(state.activeAction.title, 25)}」`);
+        state.activeAction = undefined;
+        await saveStepState(state);
+        return;
+      }
+      const openResult = await sendC<{ ok: boolean; reason?: string; opened?: boolean }>(state, tab.id, {
+        type: 'OPEN_NOTE', href, title: state.activeAction.title,
+      });
+      if (!openResult.ok) {
+        log(state, 'warn', 'nav', `打开帖子失败：${openResult.reason ?? '未知原因'}，跳过批次`);
+        state.activeAction = undefined;
+        await saveStepState(state);
+        return;
+      }
+      if (openResult.opened !== false) {
+        log(state, 'info', 'nav', `已打开帖子详情，准备执行 ${state.activeAction.actions.map((a) => a.action).join('→')}`);
+      }
+      await saveStepState(state);
+      return;
+    }
+    await executeBatchInDetail(state, config, tab.id);
+    return;
+  }
+
+  // 4) 没有当前批次但有队列 → 按 cardHash 聚合同一帖子的所有动作
+  if (state.pendingActions?.length) {
+    const first = state.pendingActions[0]!;
+    const batch = state.pendingActions.filter((a) => a.cardHash === first.cardHash);
+    state.pendingActions = state.pendingActions.filter((a) => a.cardHash !== first.cardHash);
+    state.activeAction = {
+      ...first,
+      actions: batch.map((a) => ({ action: a.action, text: a.commentText })),
+    };
+    log(state, 'info', 'action', `准备打开帖子执行：${state.activeAction.actions.map((a) => a.action).join('→')}「${truncate(state.activeAction.title, 25)}」`);
+    await saveStepState(state);
+    return;
+  }
+
+    // 5) 不在信息流且无动作 → 返回信息流（详情页浏览完的兜底）
+    if (pageState !== 'feed') {
+      await send(tab.id, { type: 'NAVIGATE_BACK' }).catch(() => undefined);
+      log(state, 'info', 'nav', '已返回信息流');
+      await saveStepState(state);
+      return;
+    }
+
+    // 6) 队列为空 → 采集一轮新卡片
+    if (state.queue.length === 0) {
+      if (state.summary.cardsScanned >= config.task.maxCardsPerSession) {
+        state.state = 'finished';
+        log(state, 'info', 'run', `已扫描 ${state.summary.cardsScanned} 张卡片，达到配置数量，任务结束`);
+        await saveStepState(state);
+        await store.finishRun(state.runId, state.summary);
+        return;
+      }
+      const result = await sendC<CollectCardsResponse>(state, tab.id, { type: 'COLLECT_CARDS' });
+      for (const card of result.cards) {
+        const hash = postTextHash(card);
+        if (state.processed.includes(hash)) continue;
+        state.processed.push(hash);
+        state.queue.push({ cardHash: hash, noteHref: card.noteHref });
+        state.cardsCache ??= {};
+        state.cardsCache[hash] = card;
+      }
+      if (result.cards.length === 0 || state.queue.length === 0) {
+        state.emptyScrolls = (state.emptyScrolls ?? 0) + 1;
+        // 连续多屏无新卡片：回到顶部重新浏览，累计扫描数不清零
+        if (state.emptyScrolls >= 3) {
+          log(state, 'info', 'feed', '连续多屏无新卡片，回到顶部重新浏览');
+          await send(tab.id, { type: 'SCROLL_TO_TOP' }).catch(() => undefined);
+          state.emptyScrolls = 0;
+        } else {
+          log(state, 'info', 'feed', `本屏无新卡片，滚动加载下一屏（${state.emptyScrolls}/3）`);
+          await sendC(state, tab.id, { type: 'SCROLL_ONCE', pauseMs: config.task.scrollPauseMs });
+        }
+      } else {
+        state.emptyScrolls = 0;
+      }
+      await saveStepState(state);
+      return;
+    }
+
+    // 2) 队列非空 → 处理队首卡片（一次一步）
+    const item = state.queue.shift()!;
+    const card = state.cardsCache?.[item.cardHash] as FeedCard | undefined;
+    if (!card) { await saveStepState(state); return; }
+    state.summary.cardsScanned += 1;
+    if (state.summary.cardsScanned >= config.task.maxCardsPerSession) {
+      state.state = 'finished';
+      log(state, 'info', 'run', `已扫描 ${state.summary.cardsScanned} 张卡片，达到配置数量，任务结束`);
+      await saveStepState(state);
+      await store.finishRun(state.runId, state.summary);
+      return;
+    }
+    await saveStepState(state);
+
+    const isNew = await store.registerPost(card, item.cardHash);
+    if (!isNew) {
+      state.summary.cardsSkippedDuplicate += 1;
+      log(state, 'info', 'filter', `跳过重复卡片：${truncate(card.title, 30)}`);
+      await saveStepState(state);
+      return;
+    }
+
+    const prefilter = policy.prefilter(card);
+    if (prefilter.blocked) {
+      state.summary.cardsSkippedExcluded += 1;
+      await store.updatePostStatus(item.cardHash, 'excluded');
+      log(state, 'info', 'filter', `跳过「${truncate(card.title, 30)}」：${prefilter.reason}`);
+      await saveStepState(state);
+      return;
+    }
+
+    if (config.task.stage === 1) {
+      log(state, 'info', 'probe', `候选：${truncate(card.title, 50)} @${card.authorName}`, { href: card.noteHref });
+      await saveStepState(state);
+      return;
+    }
+
+    const ai = buildAI(config);
+    if (!ai) {
+      log(state, 'warn', 'ai', '未配置 API 密钥，阶段 2/3 无法判定');
+      state.state = 'paused'; state.reason = '请在 side panel 配置 API 密钥';
+      await saveStepState(state);
+      return;
+    }
+
+    let decision: AIDecision;
+    try {
+      // 多模态：先把封面图转成 base64（失败自动降级为纯文本）
+      let image: { url: string } | undefined;
+      let visionBytes = 0;
+      if (config.ai.enableVision && card.coverUrl) {
+        const fetched = await send<{ dataUrl: string | null; bytes?: number }>(tab.id, { type: 'FETCH_IMAGE', url: card.coverUrl }).catch(() => null);
+        if (fetched?.dataUrl) {
+          image = { url: fetched.dataUrl };
+          visionBytes = fetched.bytes ?? 0;
+          log(state, 'info', 'vision', `封面图已加载并压缩：${(visionBytes / 1024).toFixed(1)} KB，随标题一起发给模型`);
+        } else {
+          log(state, 'info', 'vision', `封面图获取失败，本次仅用标题/摘要判断：${card.coverUrl.slice(0, 80)}`);
+        }
+      } else if (!config.ai.enableVision) {
+        log(state, 'info', 'vision', '图片识别已关闭，本次仅用文本判断');
+      } else {
+        log(state, 'info', 'vision', '该卡片无封面图，本次仅用文本判断');
+      }
+
+      const started = Date.now();
+      decision = await ai.decide(card, config.task.interestTopics, image);
+      const elapsed = Date.now() - started;
+      state.summary.decisionsMade += 1;
+      await store.saveDecision(state.runId, item.cardHash, config.ai.model, PROMPT_VERSION, decision);
+      log(state, 'info', 'vision', image
+        ? `图像分析完成（${elapsed}ms）· 模型识别主题：${decision.topics.join('、') || '无'} · ${decision.reason}`
+        : `文本分析完成（${elapsed}ms）· ${decision.reason}`);
+      log(state, 'info', 'decision', `「${truncate(card.title, 30)}」相关 ${decision.relevance_score.toFixed(2)} / 置信 ${decision.confidence.toFixed(2)} → ${decision.suggested_actions.join(',') || '无'}`);
+      // 判定结果与日志必须立即落盘，否则 panel 刷新看不到 analysis/decision 事件，
+      // decisionsMade 统计也会丢失；后续步骤保存时会读取最新状态。
+      await saveStepState(state);
+    } catch (err) {
+      if (err instanceof AIError && err.kind === 'rate_limit') {
+        state.state = 'paused'; state.reason = 'AI 触发限速或日限额';
+      }
+      log(state, 'error', 'ai', `AI 判定失败：${(err as Error).message}`);
+      await saveStepState(state);
+      return;
+    }
+
+    const verdict = policy.evaluate(decision);
+    for (const r of verdict.rejected) {
+      log(state, 'info', 'policy', `拒绝 ${r.action}：${r.reason}`);
+    }
+
+    if (policy.canDraftComment(decision) && decision.comment_draft) {
+      await store.saveDraft(state.runId, item.cardHash, card.title, card.noteHref, decision.comment_draft);
+      state.summary.draftsCreated += 1;
+      log(state, 'info', 'draft', `生成草稿：${truncate(decision.comment_draft, 40)}`);
+    }
+
+    // 动作入队：like/favorite/follow 都会打开详情页后执行
+    state.pendingActions ??= [];
+    state.pendingActions.push(...verdict.approved.map((action) => ({
+      action, cardHash: item.cardHash, title: card.title,
+      authorName: card.authorName, authorHref: card.authorHref, noteHref: card.noteHref,
+    })));
+
+    // 自动发布评论（显式开关）：放在互动动作之后，避免评论失败阻塞点赞/收藏/关注
+    if (config.ai.autoComment && config.task.stage === 3 && card.noteHref && policy.canDraftComment(decision) && decision.comment_draft) {
+      state.pendingActions.push({
+        action: 'like', // 占位：执行时以 commentText 判定为评论动作
+        cardHash: item.cardHash, title: card.title,
+        authorName: card.authorName, authorHref: card.authorHref, noteHref: card.noteHref,
+        commentText: decision.comment_draft,
+      });
+      log(state, 'warn', 'comment', '自动评论已开启：将打开帖子详情页发布评论（请确认平台政策允许）');
+    }
+
+    if (state.pendingActions.length) {
+      // 队列变更必须立即落盘，否则 SW 休眠/下一步重新读 state 时动作会丢失
+      log(state, 'info', 'action', `已入队动作：${state.pendingActions.map((a) => a.commentText ? 'comment' : a.action).join('、')}`);
+      await saveStepState(state);
+    }
+  } catch (err) {
+    // 任何未预期异常都必须可见，绝不静默卡死
+    const reason = err instanceof Error ? err.message : String(err);
+    const state = await getState().catch(() => null);
+    if (state && state.state === 'running') {
+      state.state = 'paused';
+      state.reason = `执行异常：${reason}`;
+      log(state, 'error', 'run', state.reason);
+      await saveStepState(state).catch(() => undefined);
+    }
+    console.error('[step] 未捕获异常', err);
+  } finally {
+    running = false;
+    // SW 仍存活时自调度下一步（用配置里的节奏），alarm 作为休眠后的兜底恢复
+    const latest = await getState().catch(() => null);
+    const cfg = await getConfig().catch(() => null);
+    if (latest?.state === 'running' && cfg) {
+      const delay = Math.max(500, cfg.task.actionPauseMs);
+      setTimeout(() => { void step(); }, delay);
+    }
+  }
+}
+
+/**
+ * 在同一次详情会话内执行该帖子的全部动作。
+ * content script 按 like → favorite → follow → comment 顺序执行；任一步都不关闭弹窗。
+ */
+async function executeBatchInDetail(state: PersistedState, config: Awaited<ReturnType<typeof getConfig>>, tabId: number): Promise<void> {
+  const task = state.activeAction;
+  if (!task) return;
+  const actions = task.actions?.length ? task.actions : [{ action: task.action, text: task.commentText } as const];
+
+  // 点赞/收藏不再做动作级冷却；卡片间隔由 config.task.actionPauseMs 在步骤调度处控制
+  const pending = actions;
+
+  const result = await sendC<{
+    results: Array<{ action: string; result: { outcome?: string; stateBefore?: string | null; stateAfter?: string | null; failureReason?: string; diag?: string; ok?: boolean; reason?: string } }>;
+  }>(state, tabId, {
+    type: 'EXECUTE_BATCH', actions: pending, title: task.title, authorName: task.authorName,
+    comment: config.ai.autoComment && config.task.stage === 3,
+  });
+
+  for (const item of result.results ?? []) {
+    const action = item.action;
+    const r = item.result ?? {};
+    if (action === 'comment') {
+      if (r.ok) {
+        state.summary.commentsPublished += 1;
+        log(state, 'action', 'comment', `评论已发布：${truncate(pending.find((a) => a.action === 'comment')?.text ?? '', 30)}`);
+      } else {
+        log(state, 'error', 'comment', `评论发布失败：${r.reason ?? '未知原因'}`);
+        state.state = 'paused';
+        state.reason = `自动评论失败：${r.reason ?? '未知原因'}，请人工检查后恢复`;
+      }
+      continue;
+    }
+
+    if (action === 'follow') {
+      const outcome = r.outcome ?? 'failed';
+      if (outcome === 'confirmed') {
+        state.summary.actionsConfirmed += 1;
+        log(state, 'action', 'follow', `关注成功${r.diag ? ` · ${r.diag}` : ''}`);
+      } else if (outcome === 'unknown') {
+        state.summary.actionsUnknown += 1;
+        log(state, 'warn', 'follow', '关注结果不确定，请人工确认');
+  } else if (outcome !== 'already') {
+    // 按钮与点赞同屏；失败只记录，绝不跳到作者主页再找
+    log(state, 'warn', 'action', `关注失败：${r.failureReason ?? '未知原因'}`);
+  }
+      await store.saveAction(state.runId, task.cardHash, 'follow', outcome as never, null, null, r.failureReason);
+      await saveStepState(state);
+      continue;
+    }
+
+    // like / favorite
+    const outcome = r.outcome ?? 'failed';
+    await store.saveAction(state.runId, task.cardHash, action as never, outcome as never, r.stateBefore ?? null, r.stateAfter ?? null, r.failureReason);
+    log(state, outcome === 'confirmed' ? 'action' : 'warn', 'action',
+      `${action} 执行结果=${outcome} 前=${r.stateBefore ?? '?'} 后=${r.stateAfter ?? '?'}${r.diag ? ` · ${r.diag}` : ''}`);
+    if (outcome === 'confirmed') {
+      state.summary.actionsConfirmed += 1;
+      if (action === 'favorite') {
+            const selected = await sendC<{ ok: boolean }>(state, tabId, { type: 'SELECT_FOLDER', folder: config.task.favoriteFolder });
+            if (selected.ok) {
+              log(state, 'info', 'favorite', `已选择收藏夹「${config.task.favoriteFolder}」`);
+            } else {
+              // 新版收藏可能直接成功且不弹收藏夹，或弹窗已自动关闭：这是可选步骤，不阻断任务
+              log(state, 'info', 'favorite', '未出现可选择的收藏夹弹窗，收藏已完成');
+            }
+      }
+    } else if (outcome === 'unknown') {
+      state.summary.actionsUnknown += 1;
+      state.state = 'paused'; state.reason = `${action} 结果不确定，请人工确认后恢复`;
+      log(state, 'warn', 'action', `${action} 结果未知，任务暂停`);
+    } else if (outcome === 'failed') {
+      state.summary.actionsFailed += 1;
+      log(state, 'error', 'action', `${action} 失败：${r.failureReason}`);
+    }
+    await saveStepState(state);
+  }
+
+  state.activeAction.done = true;
+  log(state, 'info', 'action', `批次执行完成：${actions.map((a) => a.action).join('→')}「${truncate(task.title, 25)}」`);
+  await saveStepState(state);
+}
+
+/** 在作者主页时优先处理待关注任务 */
+async function handlePendingFollow(state: PersistedState, tabId: number): Promise<boolean> {
+  if (!state.pendingFollow) return false;
+  const result = await sendC<{ outcome: string; failureReason?: string }>(state, tabId, { type: 'EXECUTE_FOLLOW', name: state.pendingFollow.name });
+  const cardHash = state.pendingFollow.cardHash;
+  await store.saveAction(state.runId, cardHash, 'follow', result.outcome as never, null, null, result.failureReason);
+  if (result.outcome === 'confirmed') state.summary.actionsConfirmed += 1;
+  if (result.outcome === 'unknown') {
+    state.summary.actionsUnknown += 1;
+    state.state = 'paused'; state.reason = '关注结果不确定，请人工确认后恢复';
+  }
+  state.pendingFollow = undefined;
+  // 返回信息流
+  await send(tabId, { type: 'NAVIGATE_BACK' });
+  await saveState(state);
+  return true;
+}
+
+// ---- 扩展事件注册 ----
+
+chrome.runtime.onInstalled.addListener(() => {
+  void chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true });
+  void chrome.alarms.create(ALARM, { periodInMinutes: 0.5 }); // MV3 最小 30s
+});
+
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === ALARM) void step();
+});
+
+chrome.runtime.onStartup.addListener(() => {
+  void chrome.alarms.create(ALARM, { periodInMinutes: 0.5 });
+});
+
+chrome.runtime.onMessage.addListener((msg: ExtMessage, _sender, sendResponse) => {
+  void (async () => {
+    try {
+      switch (msg.type) {
+        case 'GET_STATUS': {
+          const state = await getState();
+          const tab = await activeTab();
+          sendResponse({
+            state: state?.state ?? 'idle',
+            reason: state?.reason,
+            stage: state?.stage ?? 0,
+            summary: state?.summary ?? {},
+            events: state?.events ?? [],
+            tabActive: Boolean(tab?.active),
+          });
+          break;
+        }
+        case 'GET_CONFIG':
+          sendResponse(await getConfig());
+          break;
+        case 'SET_CONFIG': {
+          const config = await getConfig();
+          const patch = msg.config as Partial<AppConfig>;
+          // 深合并：只覆盖用户修改的字段，保留其他既有设置（含密钥、阈值、配额等）
+          const merged = {
+            ...config,
+            browser: { ...config.browser, ...(patch.browser ?? {}) },
+            task: { ...config.task, ...(patch.task ?? {}) },
+            ai: { ...config.ai, ...(patch.ai ?? {}) },
+            thresholds: { ...config.thresholds, ...(patch.thresholds ?? {}) },
+            actions: {
+              like: { ...config.actions.like, ...(patch.actions?.like ?? {}) },
+              favorite: { ...config.actions.favorite, ...(patch.actions?.favorite ?? {}) },
+              follow: { ...config.actions.follow, ...(patch.actions?.follow ?? {}) },
+            },
+            server: { ...config.server, ...(patch.server ?? {}) },
+            dirs: { ...config.dirs, ...(patch.dirs ?? {}) },
+          };
+          const validated = ConfigSchema.parse(merged);
+          await chrome.storage.local.set({ config: validated });
+          sendResponse({ ok: true, config: validated });
+          break;
+        }
+        case 'START_RUN': {
+          const config = await getConfig();
+          // 启动前先探测内容脚本：扩展重载后旧标签页不会自动注入，这是"开始后不动"最常见原因
+          const tab = await activeTab();
+          if (!tab?.id) {
+            sendResponse({ ok: false, reason: '未找到小红书标签页，请先打开并登录' });
+            break;
+          }
+          try {
+            await withTimeout(send(tab.id, { type: 'PING' }), 3000, '内容脚本响应超时');
+          } catch {
+            sendResponse({ ok: false, reason: '未检测到内容脚本，请刷新小红书标签页后再启动（扩展刚安装/更新时需要）' });
+            break;
+          }
+          const state = emptyState(config.task.stage);
+          state.state = 'running';
+          log(state, 'info', 'run', `任务开始：阶段 ${config.task.stage} · 兴趣 ${config.task.interestTopics.join('、')}`);
+          await saveState(state);
+          await store.saveRun(state.runId, config.task.stage, state.summary, state.startedAt);
+          await chrome.alarms.create(ALARM, { periodInMinutes: 0.5 });
+          // 立即推进一步，不让用户对着"running"干等 30 秒
+          await step().catch(() => undefined);
+          const latest = await getState();
+          sendResponse({ ok: true, state: latest?.state, reason: latest?.reason });
+          break;
+        }
+        case 'PAUSE_RUN': {
+          const state = await getState();
+          if (state && state.state === 'running') {
+            state.state = 'paused'; state.reason = '用户暂停';
+            await saveState(state);
+          }
+          sendResponse({ ok: true });
+          break;
+        }
+        case 'RESUME_RUN': {
+          const state = await getState();
+          if (state && state.state === 'paused') {
+            state.state = 'running'; state.reason = undefined;
+            // 不重试上一次点击：只清空待执行动作队列
+            state.pendingActions = [];
+            state.activeAction = undefined;
+            log(state, 'info', 'run', '任务已恢复');
+            await saveState(state);
+            await step();
+          }
+          sendResponse({ ok: true });
+          break;
+        }
+        case 'STOP_RUN': {
+          const state = await getState();
+          if (state) {
+            state.state = 'stopped';
+            state.pendingActions = [];
+            state.activeAction = undefined;
+            state.queue = [];
+            await saveState(state);
+            await store.finishRun(state.runId, state.summary);
+          }
+          sendResponse({ ok: true });
+          break;
+        }
+        case 'LIST_DRAFTS':
+          sendResponse({ drafts: await store.listDrafts() });
+          break;
+        case 'MARK_DRAFT':
+          await store.setDraftStatus(msg.id, msg.status);
+          sendResponse({ ok: true });
+          break;
+        case 'EXPORT_AUDIT':
+          sendResponse({ json: await (store as IDBAuditStore).exportJson() });
+          break;
+        case 'TICK':
+          await step();
+          sendResponse({ ok: true });
+          break;
+        default:
+          sendResponse({ ok: false });
+      }
+    } catch (err) {
+      sendResponse({ ok: false, error: (err as Error).message });
+    }
+  })();
+  return true;
+});

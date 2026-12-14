@@ -1,0 +1,31 @@
+{
+  "name": "xhs-ai-companion",
+  "version": "0.1.0",
+  "private": true,
+  "description": "小红书 AI 互动助手（浏览器版）：Playwright 经 CDP 驱动已登录浏览器，AI 判定 + 本地策略引擎 + 审计记录",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev": "tsx src/index.ts",
+    "build": "tsc -p tsconfig.json",
+    "build:extension": "node scripts/build-extension.mjs",
+    "start": "node dist/index.js",
+    "typecheck": "tsc --noEmit",
+    "test": "playwright test"
+  },
+  "dependencies": {
+    "better-sqlite3": "^12.4.1",
+    "playwright": "^1.56.0",
+    "zod": "^3.25.76"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.56.0",
+    "@types/better-sqlite3": "^7.6.13",
+    "@types/chrome": "^0.3.10",
+    "@types/node": "^22.15.0",
+    "esbuild": "^0.28.2",
+    "tsx": "^4.20.3",
+    "typescript": "^5.8.3"
+  }
+}

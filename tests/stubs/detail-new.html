@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8" /><title>新版详情页桩（engage-bar 输入框）</title>
+<style>
+  .note-item { border: 1px solid #ddd; margin: 8px; padding: 8px; }
+  .cover { display: block; height: 60px; background: #eee; }
+  .interaction-container { display: none; }
+  .engage-bar { border: 1px solid #ff2442; padding: 8px; }
+  .like-wrapper.like-active, .collect-wrapper.collected, .follow-button.following { background: #ff2442; color: #fff; }
+  .no-comments .focus-comments { cursor: pointer; color: #ff2442; }
+  .btn.submit[disabled] { opacity: .5; }
+  .close-circle { cursor: pointer; }
+</style>
+</head>
+<body>
+  <div id="feed">
+    <section class="note-item" data-note-id="new123">
+      <a class="cover" href="/explore/new123"><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" /></a>
+      <div class="footer"><a class="title"><span>新版详情测试</span></a><div class="author-wrapper"><a class="author" href="/user/profile/u1"><span class="name">测试作者</span></a></div><div class="desc">摘要</div></div>
+    </section>
+  </div>
+  <div id="detail-mount" style="display:none">
+    <div class="interaction-container">
+      <div class="author-container"><div class="note-detail-follow-btn"><button class="follow-button">关注</button></div></div>
+      <div class="interactions engage-bar">
+        <div class="engage-bar-container"><div class="engage-bar">
+          <div class="input-box"><div class="content-edit"><p contenteditable="true" id="content-textarea" class="content-input" style="display:none"></p><div class="inner-when-not-active"><div class="inner"><span>说点什么...</span></div></div></div></div>
+          <div class="interact-container"><div class="buttons engage-bar-style"><div class="left">
+            <span class="like-wrapper like-active"><span class="like-lottie"></span><svg class="like-icon"><use href="#like_b" xlink:href="#like_b"></use></svg><span class="count"></span></span>
+            <span class="collect-wrapper" id="note-page-collect-board-guide"><svg><use href="/universal/web-static/svg-sprite.6.62.12.svg#collect" xlink:href="/universal/web-static/svg-sprite.6.62.12.svg#collect"></use></svg><span class="count">收藏</span></span>
+          </div></div></div>
+          <div class="bottom"><div class="right-btn-area"><button class="btn submit gray" disabled>发送</button></div></div>
+        </div></div>
+      </div>
+      <div class="comments-el"><div class="no-comments"><p class="no-comments-text">这是一片荒地<span class="focus-comments">点击评论</span></p></div></div>
+    </div>
+    <div class="close-circle"><div class="close">×</div></div>
+  </div>
+  <div class="d-popover" id="d-popover" style="display:none"><div class="folder-item">默认收藏夹</div></div>
+  <script>
+    document.querySelector('.cover').addEventListener('click', (e) => {
+      e.preventDefault();
+      document.querySelector('#detail-mount').style.display = 'block';
+      document.querySelector('.interaction-container').style.display = 'block';
+    });
+    document.querySelector('.close').addEventListener('click', () => {
+      document.querySelector('#detail-mount').style.display = 'none';
+    });
+    document.querySelector('.like-wrapper').addEventListener('click', (e) => {
+      e.currentTarget.classList.add('like-active'); // 真实站点：未点赞时也带 like-active
+      const use = e.currentTarget.querySelector('use');
+      const active = (use?.getAttribute('href') ?? '').includes('liked');
+      use?.setAttribute('href', active ? '#like_b' : '#liked');
+      use?.setAttribute('xlink:href', active ? '#like_b' : '#liked');
+    });
+    document.querySelector('.collect-wrapper').addEventListener('click', (e) => {
+      const use = e.currentTarget.querySelector('use');
+      const active = (use?.getAttribute('href') ?? '').includes('collected');
+      if (active) e.currentTarget.classList.remove('collected'); else e.currentTarget.classList.add('collected');
+      const ref = active ? '/universal/web-static/svg-sprite.6.62.12.svg#collect' : '/universal/web-static/svg-sprite.6.62.12.svg#collected';
+      use?.setAttribute('href', ref);
+      use?.setAttribute('xlink:href', ref);
+      const dialog = document.querySelector('#d-popover');
+      if (!active && dialog) dialog.style.display = 'block';
+    });
+    document.querySelector('#d-popover .folder-item').addEventListener('click', () => {
+      document.querySelector('#d-popover').style.display = 'none';
+    });
+    document.querySelector('.follow-button').addEventListener('click', (e) => {
+      e.currentTarget.classList.add('following'); e.currentTarget.textContent = '已关注';
+    });
+    const innerTrigger = document.querySelector('.engage-bar .content-edit .inner');
+    if (innerTrigger) innerTrigger.addEventListener('click', () => {
+      document.querySelector('#content-textarea').style.display = 'block';
+      document.querySelector('.inner-when-not-active').style.display = 'none';
+    });
+    document.querySelector('.focus-comments').addEventListener('click', () => {
+      document.querySelector('#content-textarea').style.display = 'block';
+      document.querySelector('.inner-when-not-active').style.display = 'none';
+    });
+    const input = document.querySelector('#content-textarea');
+    const sendBtn = document.querySelector('.btn.submit');
+    input.addEventListener('input', () => {
+      sendBtn.disabled = !(input.textContent || '').trim();
+      sendBtn.classList.toggle('gray', sendBtn.disabled);
+    });
+    sendBtn.addEventListener('click', () => {
+      window.__comment = input.textContent;
+      input.textContent = '';
+    });
+  </script>
+</body>
+</html>
