@@ -33,15 +33,17 @@ export const ConfigSchema = z.object({
   task: z
     .object({
       /** 1=只读探测 2=AI 建议 3=受控自动互动 */
-      stage: z.union([z.literal(1), z.literal(2), z.literal(3)]).default(1),
+      stage: z.union([z.literal(1), z.literal(2), z.literal(3)]).default(3),
       interestTopics: z.array(z.string().min(1)).min(1),
       excludeKeywords: z.array(z.string()).default([]),
       /** 整个任务的目标扫描数：累计达到后结束；未达到则持续滚动 */
-      maxCardsPerSession: z.number().int().min(1).max(10000).default(100),
+      maxCardsPerSession: z.number().int().min(1).max(10000).default(30),
       scrollPauseMs: z.number().int().min(500).default(2500),
       /** 卡片之间/每个步骤之间的间隔（毫秒），可在侧边栏配置 */
       actionPauseMs: z.number().int().min(500).default(3000),
       maxConsecutiveFailures: z.number().int().min(1).default(3),
+      /** 出错时跳过当前帖子继续（默认关闭：出问题暂停等待人工处理） */
+      skipOnFailure: z.boolean().default(false),
       /** 排除词过滤：曝光模式下默认关闭，任何帖子都进入判断 */
       enableExcludeFilter: z.boolean().default(false),
       blockedPostTypes: z.array(PostTypeEnum).default([]),
@@ -71,6 +73,8 @@ export const ConfigSchema = z.object({
       sendTemperature: z.boolean().default(true),
       /** 自动发布评论（需用户显式开启，默认关闭；合规风险自负） */
       autoComment: z.boolean().default(false),
+      /** 评论草稿目标字数：仅用于提示词约束，超长不截断 */
+      draftMaxLength: z.number().int().min(5).max(200).default(20),
       /** 多模态识别：把封面图一起发给模型（默认开启，失败自动降级为纯文本） */
       enableVision: z.boolean().default(true),
     })
@@ -88,19 +92,23 @@ export const ConfigSchema = z.object({
     .object({
       like: ActionSwitchSchema.default({
         enabled: true,
-        dailyLimit: 30,
+        dailyLimit: 9999,
         cooldownMs: 60_000,
       }),
       favorite: ActionSwitchSchema.default({
         enabled: true,
-        dailyLimit: 15,
+        dailyLimit: 9999,
         cooldownMs: 120_000,
       }),
       follow: ActionSwitchSchema.default({
-        enabled: false,
-        dailyLimit: 10,
+        enabled: true,
+        dailyLimit: 9999,
         cooldownMs: 300_000,
       }),
+      /** 自动评论的每日上限（与 like/favorite/follow 分开统计；0 = 不限制之外的意图由 UI 说明） */
+      comment: z
+        .object({ dailyLimit: z.number().int().min(0).default(9999) })
+        .default({}),
     })
     .default({}),
   server: z
@@ -130,13 +138,14 @@ export function configTemplate(): string {
     {
       browser: { mode: 'launch', userDataDir: '.profile', cdpUrl: 'http://127.0.0.1:9222', headless: false },
       task: {
-        stage: 1,
+        stage: 3,
         interestTopics: ['AI 工具', '效率工具', '读书笔记'],
         excludeKeywords: ['抽奖', '刷单', '代运营'],
-        maxCardsPerSession: 100,
+        maxCardsPerSession: 30,
         scrollPauseMs: 2500,
         actionPauseMs: 3000,
         maxConsecutiveFailures: 3,
+        skipOnFailure: false,
         enableExcludeFilter: false,
         blockedPostTypes: [],
         blockingRiskFlags: [],
@@ -154,14 +163,16 @@ export function configTemplate(): string {
         extraBody: {},
         sendTemperature: true,
         autoComment: false,
+        draftMaxLength: 20,
         enableVision: true,
       },
       thresholds: { like: 0.4, favorite: 0.5, follow: 0.3, draftComment: 0.4 },
       minConfidence: 0.2,
       actions: {
-        like: { enabled: true, dailyLimit: 30, cooldownMs: 60000 },
-        favorite: { enabled: true, dailyLimit: 15, cooldownMs: 120000 },
-        follow: { enabled: false, dailyLimit: 10, cooldownMs: 300000 },
+        like: { enabled: true, dailyLimit: 9999, cooldownMs: 60000 },
+        favorite: { enabled: true, dailyLimit: 9999, cooldownMs: 120000 },
+        follow: { enabled: true, dailyLimit: 9999, cooldownMs: 300000 },
+        comment: { dailyLimit: 9999 },
       },
       server: { port: 3123 },
       dirs: { dataDir: 'data', artifactsDir: 'artifacts', keepRuns: 3 },

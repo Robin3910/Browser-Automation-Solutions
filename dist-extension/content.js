@@ -369,31 +369,35 @@
     return false;
   }
   async function publishComment(draft) {
-    const trigger = firstVisible(document, [
-      ".no-comments .focus-comments",
-      ".comment-container .inner",
-      ".engage-bar .content-edit .inner",
-      "[data-xhs-comment-trigger]"
-    ]) ?? Array.from(document.querySelectorAll("span, div")).find(
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const jitter = (min = 700, max = 1300) => sleep(min + Math.random() * (max - min));
+    const realClick = (el) => {
+      const opts = { bubbles: true, cancelable: true, view: window };
+      el.dispatchEvent(new MouseEvent("mouseover", opts));
+      el.dispatchEvent(new MouseEvent("mousedown", opts));
+      el.dispatchEvent(new MouseEvent("mouseup", opts));
+      el.click();
+    };
+    const findTrigger = () => firstVisible(document, ["[data-xhs-comment-trigger]"]) ?? Array.from(document.querySelectorAll("span, div")).find(
       (el) => el.children.length === 0 && /^(说点什么|点击评论)/.test((el.textContent ?? "").trim()) && isVisible(el)
+    ) ?? Array.from(document.querySelectorAll("span, div")).find(
+      (el) => el.children.length === 0 && /^评论$/.test((el.textContent ?? "").trim()) && isVisible(el)
     ) ?? null;
-    if (trigger) {
-      trigger.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, view: window }));
-      await new Promise((r) => setTimeout(r, 400));
-    }
+    const trigger = findTrigger();
+    if (!trigger) return { ok: false, reason: "\u672A\u627E\u5230\u300C\u8BF4\u70B9\u4EC0\u4E48...\u300D/\u300C\u8BC4\u8BBA\u300D\u8BC4\u8BBA\u5165\u53E3" };
+    realClick(trigger);
+    await jitter();
     let inputEl = firstVisible(document, [
       "#content-textarea",
-      '.engage-bar .input-box [contenteditable="true"]',
-      '.engage-bar .content-edit [contenteditable="true"]',
-      '.input-box [contenteditable="true"]',
-      '.interact-container [contenteditable="true"]',
-      ".interact-container .content-input",
-      "[data-xhs-comment-input]",
-      'textarea[placeholder*="\u8BF4\u70B9\u4EC0\u4E48"]'
+      '.content-input[contenteditable="true"]',
+      '.input-box [contenteditable="true"]'
     ]);
     if (!inputEl) return { ok: false, reason: "\u672A\u627E\u5230\u8BC4\u8BBA\u8F93\u5165\u6846\uFF08\u9875\u9762\u7ED3\u6784\u53EF\u80FD\u53D8\u5316\uFF09" };
+    realClick(inputEl);
+    await jitter(200, 500);
     const isEditable = (el) => !el.hasAttribute("readonly") && !el.hasAttribute("disabled") && (el.isContentEditable === true || el.tagName === "TEXTAREA" || el.tagName === "INPUT");
     if (!isEditable(inputEl)) return { ok: false, reason: "\u8BC4\u8BBA\u8F93\u5165\u6846\u4E0D\u53EF\u7F16\u8F91" };
+    inputEl.focus();
     if (inputEl instanceof HTMLTextAreaElement || inputEl instanceof HTMLInputElement) {
       const proto = inputEl instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
       const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
@@ -409,19 +413,30 @@
     }
     inputEl.dispatchEvent(new Event("input", { bubbles: true }));
     inputEl.dispatchEvent(new Event("change", { bubbles: true }));
-    await new Promise((r) => setTimeout(r, 300));
-    const sendBtn = firstVisible(document, [
-      ".engage-bar .right-btn-area button.btn.submit",
-      ".interact-container .right-btn-area button.btn.submit",
-      "[data-xhs-comment-send]"
+    inputEl.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: draft }));
+    try {
+      inputEl.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, inputType: "insertText", data: draft }));
+    } catch {
+    }
+    await sleep(300);
+    let sendBtn = null;
+    const findSend = () => firstVisible(document, [
+      "[data-xhs-comment-send]",
+      ".right-btn-area button.btn.submit",
+      "button.btn.submit"
     ]) ?? Array.from(document.querySelectorAll("button")).find(
       (b) => /^(发送|发布)$/.test((b.textContent ?? "").trim()) && isVisible(b)
     ) ?? null;
+    for (let i = 0; i < 20; i++) {
+      sendBtn = findSend();
+      if (sendBtn && !sendBtn.hasAttribute("disabled") && !sendBtn.classList.contains("gray")) break;
+      await sleep(100);
+    }
     if (!sendBtn) return { ok: false, reason: "\u672A\u627E\u5230\u8BC4\u8BBA\u53D1\u5E03\u6309\u94AE" };
     if (sendBtn.hasAttribute("disabled") || sendBtn.classList.contains("gray")) {
       return { ok: false, reason: "\u53D1\u5E03\u6309\u94AE\u5904\u4E8E\u7981\u7528\u72B6\u6001\uFF08\u8BC4\u8BBA\u53EF\u80FD\u672A\u6B63\u786E\u8F93\u5165\uFF09" };
     }
-    sendBtn.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, view: window }));
+    realClick(sendBtn);
     const start = Date.now();
     while (Date.now() - start < 5e3) {
       const text = inputEl instanceof HTMLTextAreaElement || inputEl instanceof HTMLInputElement ? inputEl.value : inputEl.textContent ?? "";
@@ -436,10 +451,10 @@
     const results = [];
     const order = ["like", "favorite", "follow", "comment"];
     const sorted = [...actions].sort((a, b) => order.indexOf(a.action) - order.indexOf(b.action));
-    for (const item of sorted) {
-      if (item.action === "favorite" && sorted.some((a) => a.action === "like")) {
-        await new Promise((r) => setTimeout(r, 1e3 + Math.random() * 1e3));
-      }
+    const jitter = () => new Promise((r) => setTimeout(r, 700 + Math.random() * 600));
+    for (let i = 0; i < sorted.length; i++) {
+      const item = sorted[i];
+      if (i > 0) await jitter();
       let result;
       if (item.action === "comment") {
         const text = item.text?.trim();

@@ -81,6 +81,7 @@ export class Orchestrator {
       maxRetries: ai.maxRetries,
       extraBody: ai.extraBody,
       sendTemperature: ai.sendTemperature,
+      draftMaxLength: ai.draftMaxLength,
       onRequest: () => {
         this.aiCallsToday += 1;
         if (this.aiCallsToday > this.deps.config.ai.dailyCallLimit) {

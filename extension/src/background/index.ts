@@ -84,6 +84,7 @@ function buildAI(config: Awaited<ReturnType<typeof getConfig>>): AIClient | null
     maxRetries: config.ai.maxRetries,
     extraBody: config.ai.extraBody,
     sendTemperature: config.ai.sendTemperature,
+    draftMaxLength: config.ai.draftMaxLength,
   });
 }
 
@@ -175,9 +176,17 @@ export async function step(): Promise<void> {
     const first = state.pendingActions[0]!;
     const batch = state.pendingActions.filter((a) => a.cardHash === first.cardHash);
     state.pendingActions = state.pendingActions.filter((a) => a.cardHash !== first.cardHash);
+    // 带 commentText 的条目是自动评论占位（入队时 action 记为 like），这里必须还原成 comment，
+    // 否则 executeBatch 永远收不到 comment 动作，评论不会被执行。
+    const mapped = batch.map((a) => ({
+      action: (a.commentText ? 'comment' : a.action) as 'like' | 'favorite' | 'follow' | 'comment',
+      text: a.commentText,
+    }));
+    // 同一帖子同一动作只执行一次（占位 like 与真实 like 合并）
+    const deduped = mapped.filter((a, i) => mapped.findIndex((b) => b.action === a.action) === i);
     state.activeAction = {
       ...first,
-      actions: batch.map((a) => ({ action: a.action, text: a.commentText })),
+      actions: deduped,
     };
     log(state, 'info', 'action', `准备打开帖子执行：${state.activeAction.actions.map((a) => a.action).join('→')}「${truncate(state.activeAction.title, 25)}」`);
     await saveStepState(state);
@@ -378,7 +387,9 @@ export async function step(): Promise<void> {
 async function executeBatchInDetail(state: PersistedState, config: Awaited<ReturnType<typeof getConfig>>, tabId: number): Promise<void> {
   const task = state.activeAction;
   if (!task) return;
-  const actions = task.actions?.length ? task.actions : [{ action: task.action, text: task.commentText } as const];
+  const actions = task.actions?.length
+    ? task.actions
+    : [{ action: (task.commentText ? 'comment' : task.action) as 'like' | 'favorite' | 'follow' | 'comment', text: task.commentText }];
 
   // 点赞/收藏不再做动作级冷却；卡片间隔由 config.task.actionPauseMs 在步骤调度处控制
   const pending = actions;
@@ -388,6 +399,18 @@ async function executeBatchInDetail(state: PersistedState, config: Awaited<Retur
   }>(state, tabId, {
     type: 'EXECUTE_BATCH', actions: pending, title: task.title, authorName: task.authorName,
     comment: config.ai.autoComment && config.task.stage === 3,
+  }).catch(async (err) => {
+    // 执行过程中卡住/通信失败：默认暂停等待人工处理；开启「出错跳过」时丢弃该帖子继续
+    if (config.task.skipOnFailure) {
+      log(state, 'warn', 'action', `批次执行异常，已开启「出错跳过」：跳过该帖子继续（${err instanceof Error ? err.message : String(err)}）`);
+      // sendC 失败时会置为 paused，这里恢复运行并结束当前批次
+      state.state = 'running';
+      state.reason = undefined;
+      state.activeAction!.done = true;
+      await saveStepState(state);
+      return { results: [] };
+    }
+    throw err;
   });
 
   for (const item of result.results ?? []) {
@@ -396,11 +419,16 @@ async function executeBatchInDetail(state: PersistedState, config: Awaited<Retur
     if (action === 'comment') {
       if (r.ok) {
         state.summary.commentsPublished += 1;
+        await store.saveComment(state.runId, task.cardHash, 'confirmed');
         log(state, 'action', 'comment', `评论已发布：${truncate(pending.find((a) => a.action === 'comment')?.text ?? '', 30)}`);
       } else {
         log(state, 'error', 'comment', `评论发布失败：${r.reason ?? '未知原因'}`);
-        state.state = 'paused';
-        state.reason = `自动评论失败：${r.reason ?? '未知原因'}，请人工检查后恢复`;
+        if (config.task.skipOnFailure) {
+          log(state, 'warn', 'comment', '已开启「出错跳过」：跳过该帖子继续执行');
+        } else {
+          state.state = 'paused';
+          state.reason = `自动评论失败：${r.reason ?? '未知原因'}，请人工检查后恢复`;
+        }
       }
       continue;
     }
@@ -409,6 +437,7 @@ async function executeBatchInDetail(state: PersistedState, config: Awaited<Retur
       const outcome = r.outcome ?? 'failed';
       if (outcome === 'confirmed') {
         state.summary.actionsConfirmed += 1;
+        state.summary.followConfirmed += 1;
         log(state, 'action', 'follow', `关注成功${r.diag ? ` · ${r.diag}` : ''}`);
       } else if (outcome === 'unknown') {
         state.summary.actionsUnknown += 1;
@@ -429,6 +458,8 @@ async function executeBatchInDetail(state: PersistedState, config: Awaited<Retur
       `${action} 执行结果=${outcome} 前=${r.stateBefore ?? '?'} 后=${r.stateAfter ?? '?'}${r.diag ? ` · ${r.diag}` : ''}`);
     if (outcome === 'confirmed') {
       state.summary.actionsConfirmed += 1;
+      if (action === 'like') state.summary.likeConfirmed += 1;
+      else if (action === 'favorite') state.summary.favoriteConfirmed += 1;
       if (action === 'favorite') {
             const selected = await sendC<{ ok: boolean }>(state, tabId, { type: 'SELECT_FOLDER', folder: config.task.favoriteFolder });
             if (selected.ok) {
@@ -440,11 +471,16 @@ async function executeBatchInDetail(state: PersistedState, config: Awaited<Retur
       }
     } else if (outcome === 'unknown') {
       state.summary.actionsUnknown += 1;
-      state.state = 'paused'; state.reason = `${action} 结果不确定，请人工确认后恢复`;
-      log(state, 'warn', 'action', `${action} 结果未知，任务暂停`);
+      if (config.task.skipOnFailure) {
+        log(state, 'warn', 'action', `${action} 结果未知，已开启「出错跳过」：跳过该帖子继续`);
+      } else {
+        state.state = 'paused'; state.reason = `${action} 结果不确定，请人工确认后恢复`;
+        log(state, 'warn', 'action', `${action} 结果未知，任务暂停`);
+      }
     } else if (outcome === 'failed') {
       state.summary.actionsFailed += 1;
       log(state, 'error', 'action', `${action} 失败：${r.failureReason}`);
+      if (config.task.skipOnFailure) log(state, 'warn', 'action', '已开启「出错跳过」：跳过该帖子继续执行');
     }
     await saveStepState(state);
   }
@@ -460,7 +496,10 @@ async function handlePendingFollow(state: PersistedState, tabId: number): Promis
   const result = await sendC<{ outcome: string; failureReason?: string }>(state, tabId, { type: 'EXECUTE_FOLLOW', name: state.pendingFollow.name });
   const cardHash = state.pendingFollow.cardHash;
   await store.saveAction(state.runId, cardHash, 'follow', result.outcome as never, null, null, result.failureReason);
-  if (result.outcome === 'confirmed') state.summary.actionsConfirmed += 1;
+  if (result.outcome === 'confirmed') {
+    state.summary.actionsConfirmed += 1;
+    state.summary.followConfirmed += 1;
+  }
   if (result.outcome === 'unknown') {
     state.summary.actionsUnknown += 1;
     state.state = 'paused'; state.reason = '关注结果不确定，请人工确认后恢复';
@@ -499,6 +538,7 @@ chrome.runtime.onMessage.addListener((msg: ExtMessage, _sender, sendResponse) =>
             reason: state?.reason,
             stage: state?.stage ?? 0,
             summary: state?.summary ?? {},
+            totals: await store.totalsByAction(),
             events: state?.events ?? [],
             tabActive: Boolean(tab?.active),
           });
@@ -521,6 +561,7 @@ chrome.runtime.onMessage.addListener((msg: ExtMessage, _sender, sendResponse) =>
               like: { ...config.actions.like, ...(patch.actions?.like ?? {}) },
               favorite: { ...config.actions.favorite, ...(patch.actions?.favorite ?? {}) },
               follow: { ...config.actions.follow, ...(patch.actions?.follow ?? {}) },
+              comment: { ...config.actions.comment, ...(patch.actions?.comment ?? {}) },
             },
             server: { ...config.server, ...(patch.server ?? {}) },
             dirs: { ...config.dirs, ...(patch.dirs ?? {}) },

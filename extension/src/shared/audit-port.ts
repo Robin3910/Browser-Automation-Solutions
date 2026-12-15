@@ -6,6 +6,10 @@ import type { AIDecision, ActionOutcome, ActionType } from '../../../src/types';
 
 export interface AuditPort {
   countActionsToday(action: ActionType): number;
+  /** 当日已发布评论数（用于评论日上限） */
+  countCommentsToday(): number;
+  /** 记录一次评论发布结果 */
+  saveComment(runId: string, textHash: string, outcome: ActionOutcome): Promise<void>;
   lastActionAt(action: ActionType): number | null;
   saveDecision(runId: string, textHash: string, model: string, promptVersion: string, decision: AIDecision): Promise<void>;
   saveAction(runId: string, textHash: string, action: ActionType, outcome: ActionOutcome, stateBefore: string | null, stateAfter: string | null, failureReason?: string): Promise<void>;
@@ -15,6 +19,8 @@ export interface AuditPort {
   listDrafts(status?: string): Promise<Array<Record<string, unknown>>>;
   setDraftStatus(id: number, status: 'used' | 'discarded'): Promise<void>;
   recentActions(limit?: number): Promise<Array<Record<string, unknown>>>;
+  /** 历史累计成功次数（按动作），跨任务累计 */
+  totalsByAction(): Promise<Record<string, number>>;
   recentRuns(limit?: number): Promise<Array<Record<string, unknown>>>;
   saveRun(runId: string, stage: number, summary: unknown, startedAt: string): Promise<void>;
   finishRun(runId: string, summary: unknown): Promise<void>;

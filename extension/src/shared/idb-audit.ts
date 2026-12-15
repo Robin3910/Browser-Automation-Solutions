@@ -63,10 +63,16 @@ export class IDBAuditStore implements AuditPort {
       const times = confirmed.map((r) => Date.parse(String(r.createdAt)));
       this.lastActionCache[action] = times.length ? Math.max(...times) : null;
     }
+    this.commentCount = all.filter((r) =>
+      r.action === 'comment' &&
+      ['confirmed', 'already'].includes(String(r.outcome)) &&
+      Date.parse(String(r.createdAt)) >= today.getTime(),
+    ).length;
   }
 
   private todayCounts: Partial<Record<ActionType, number>> = {};
   private lastActionCache: Partial<Record<ActionType, number | null>> = {};
+  private commentCount = 0;
 
   async registerPost(card: { title: string; excerpt: string; authorName: string }, textHash: string): Promise<boolean> {
     const existing = await tx<unknown | undefined>('posts', 'readonly', (s) => s.get(textHash));
@@ -104,6 +110,18 @@ export class IDBAuditStore implements AuditPort {
     }
   }
 
+  countCommentsToday(): number {
+    return this.commentCount;
+  }
+
+  async saveComment(runId: string, textHash: string, outcome: ActionOutcome): Promise<void> {
+    await tx('actions', 'readwrite', (s) => s.put({
+      runId, textHash, action: 'comment', outcome, stateBefore: null, stateAfter: null,
+      failureReason: null, createdAt: new Date().toISOString(),
+    }));
+    if (outcome === 'confirmed' || outcome === 'already') this.commentCount += 1;
+  }
+
   async saveDraft(runId: string, textHash: string, postTitle: string, noteHref: string | null, draft: string): Promise<void> {
     await tx('drafts', 'readwrite', (s) => s.put({
       runId, textHash, postTitle, noteHref, draft, status: 'pending', createdAt: new Date().toISOString(),
@@ -123,6 +141,18 @@ export class IDBAuditStore implements AuditPort {
   async recentActions(limit = 50): Promise<Array<Record<string, unknown>>> {
     const all = await txAll<Record<string, unknown>>('actions', (s) => s.getAll());
     return all.reverse().slice(0, limit);
+  }
+
+  /** 历史累计成功次数（跨任务）：like/favorite/follow/comment */
+  async totalsByAction(): Promise<Record<string, number>> {
+    const all = await txAll<Record<string, unknown>>('actions', (s) => s.getAll());
+    const totals: Record<string, number> = { like: 0, favorite: 0, follow: 0, comment: 0 };
+    for (const r of all) {
+      if (!['confirmed', 'already'].includes(String(r.outcome))) continue;
+      const action = String(r.action);
+      totals[action] = (totals[action] ?? 0) + 1;
+    }
+    return totals;
   }
 
   async recentRuns(limit = 10): Promise<Array<Record<string, unknown>>> {

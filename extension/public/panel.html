@@ -5,55 +5,149 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>小红书 AI 互动助手</title>
 <style>
-  :root { --bg:#f6f7f9; --card:#fff; --line:#e5e7eb; --text:#1f2329; --muted:#6b7280;
-          --red:#ff2442; --green:#16a34a; --amber:#d97706; --blue:#2563eb; }
+  :root {
+    /* 语义化颜色 token（浅色主题，保留品牌红） */
+    --bg:#f6f7f9; --card:#fff; --line:#e5e7eb; --line-strong:#cbd5e1; --text:#1f2329; --muted:#6b7280;
+    --red:#ff2442; --green:#16a34a; --amber:#d97706; --blue:#2563eb;
+    --focus:#2563eb; --radius:8px; --radius-sm:5px;
+    --dur:180ms; --ease:cubic-bezier(.2,.7,.3,1);
+  }
   * { box-sizing: border-box; }
   body { width: 380px; margin:0; font-family:-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;
          background:var(--bg); color:var(--text); font-size:13px; }
+  /* 可见焦点环：键盘导航必须能看到焦点 */
+  :focus-visible { outline:2px solid var(--focus); outline-offset:2px; }
   header { background:#fff; border-bottom:1px solid var(--line); padding:12px 14px; display:flex;
            align-items:center; gap:8px; position:sticky; top:0; z-index:2; }
   header h1 { font-size:14px; margin:0; flex:1; }
   .badge { font-size:11px; padding:2px 8px; border-radius:999px; color:#fff; background:var(--muted); }
   .badge.running { background:var(--green); } .badge.paused { background:var(--amber); }
   .badge.finished,.badge.stopped { background:#64748b; } .badge.error { background:var(--red); }
+  .icon-btn { display:inline-flex; align-items:center; justify-content:center;
+              border:1px solid var(--line); background:#fff; border-radius:var(--radius-sm); width:32px; height:32px;
+              padding:0; cursor:pointer; color:var(--muted); transition:border-color var(--dur) var(--ease), color var(--dur) var(--ease), background var(--dur) var(--ease); }
+  .icon-btn:hover { border-color:var(--line-strong); color:var(--text); background:#f8fafc; }
+  .icon-btn svg { width:16px; height:16px; display:block; }
   .wrap { padding:12px; }
-  .card { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:10px 12px; margin-bottom:10px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:var(--radius); padding:10px 12px; margin-bottom:10px; }
   .card h2 { font-size:12px; margin:0 0 8px; color:var(--muted); font-weight:600; }
   .row { display:flex; gap:6px; flex-wrap:wrap; }
-  button { border:1px solid var(--line); background:#fff; border-radius:6px; padding:6px 10px;
-           font-size:12px; cursor:pointer; }
-  button:hover { border-color:#cbd5e1; }
+  button { border:1px solid var(--line); background:#fff; border-radius:var(--radius-sm); padding:7px 11px;
+           font-size:12px; cursor:pointer; color:var(--text);
+           transition:border-color var(--dur) var(--ease), background var(--dur) var(--ease), color var(--dur) var(--ease); }
+  button:hover { border-color:var(--line-strong); background:#f8fafc; }
   button.primary { background:var(--red); color:#fff; border-color:var(--red); }
+  button.primary:hover { background:#e91e3a; border-color:#e91e3a; }
+  button:active { transform:translateY(1px); }
   button:disabled { opacity:.45; cursor:not-allowed; }
-  label { display:block; font-size:11px; color:var(--muted); margin:6px 0 2px; }
-  input, textarea, select { width:100%; font-size:12px; padding:5px 7px; border:1px solid var(--line);
-                            border-radius:5px; background:#fff; color:var(--text); font-family:inherit; }
+  button:disabled:hover { background:#fff; border-color:var(--line); }
+  button.primary:disabled:hover { background:var(--red); border-color:var(--red); }
+  label { display:block; font-size:11px; color:var(--muted); margin:8px 0 3px; }
+  input, textarea, select { width:100%; font-size:12px; padding:6px 8px; border:1px solid var(--line);
+                            border-radius:var(--radius-sm); background:#fff; color:var(--text); font-family:inherit;
+                            transition:border-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease); }
+  input:hover, textarea:hover, select:hover { border-color:var(--line-strong); }
+  input:focus, textarea:focus, select:focus { border-color:var(--focus); box-shadow:0 0 0 3px rgba(37,99,235,.12); outline:none; }
   textarea { resize:vertical; min-height:40px; }
   .stat { display:grid; grid-template-columns:repeat(4,1fr); gap:5px; }
-  .stat div { background:var(--bg); border-radius:5px; padding:5px; text-align:center; font-size:10px; color:var(--muted); }
-  .stat b { display:block; font-size:15px; color:var(--text); }
-  #events { max-height:220px; overflow-y:auto; font:11px Consolas,monospace; }
+  .stat div { background:var(--bg); border-radius:var(--radius-sm); padding:6px 5px; text-align:center; font-size:10px; color:var(--muted); }
+  .stat b { display:block; font-size:15px; color:var(--text); margin-top:1px; }
+  #events { max-height:220px; overflow-y:auto; font:11px/1.5 Consolas,monospace; }
   #events div { padding:2px 0; border-bottom:1px dashed #f1f5f9; word-break:break-all; }
   .log-header { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
   .log-header h2 { margin:0; margin-right:auto; }
-  .log-actions { display:flex; align-items:center; gap:3px; font-size:11px; color:var(--muted); }
-  .action-switches { display:flex; flex-wrap:wrap; gap:12px; background:var(--bg); border-radius:5px; padding:7px 9px; }
-  .action-switches label { display:flex; align-items:center; gap:4px; margin:0; font-size:12px; }
+  .log-actions { display:flex; align-items:center; gap:4px; font-size:11px; color:var(--muted); }
+  .log-actions input { width:auto; }
+  .action-switches { display:flex; flex-wrap:wrap; gap:12px; background:var(--bg); border-radius:var(--radius-sm); padding:8px 10px; }
+  .action-switches label { display:flex; align-items:center; gap:5px; margin:0; font-size:12px; color:var(--text); }
+  .action-switches input { width:auto; }
   .lv-warn { color:var(--amber); } .lv-error { color:var(--red); } .lv-action { color:var(--green); }
-  .reason { background:#fffbeb; border:1px solid #fde68a; color:#92400e; border-radius:5px;
+  .reason { background:#fffbeb; border:1px solid #fde68a; color:#92400e; border-radius:var(--radius-sm);
             padding:6px 8px; margin-top:6px; display:none; }
   .draft { border-bottom:1px solid #f1f5f9; padding:6px 0; }
   .draft .text { margin:4px 0; line-height:1.4; }
   .draft button { padding:3px 7px; font-size:11px; }
-  details summary { cursor:pointer; font-size:12px; color:var(--muted); }
+  details summary { cursor:pointer; font-size:12px; color:var(--muted); padding:2px 0; }
+  details summary:hover { color:var(--text); }
   .muted { color:var(--muted); font-size:11px; line-height:1.5; }
   .warn-text { color:var(--amber); }
+
+  /* 设置抽屉（覆盖式） */
+  .overlay { position:fixed; inset:0; background:rgba(15,23,42,.35); z-index:10; display:flex; justify-content:flex-end;
+             animation:fade-in var(--dur) var(--ease); }
+  .overlay[hidden] { display:none; }
+  .drawer { width:100%; max-width:380px; height:100%; background:var(--bg); display:flex; flex-direction:column;
+            box-shadow:-8px 0 24px rgba(15,23,42,.18); animation:slide-in var(--dur) var(--ease); }
+  .drawer-head { display:flex; align-items:center; gap:8px; padding:12px 14px; background:#fff;
+                 border-bottom:1px solid var(--line); position:sticky; top:0; z-index:1; }
+  .drawer-head h2 { font-size:14px; margin:0; flex:1; }
+  .drawer-head .sub { font-size:11px; color:var(--muted); margin-top:2px; }
+  .drawer-body { padding:12px 12px 4px; overflow-y:auto; flex:1; }
+
+  /* 设置分区：每个 section 是一张卡片，标题 + 字段 */
+  .section { background:var(--card); border:1px solid var(--line); border-radius:var(--radius);
+             padding:12px; margin-bottom:10px; }
+  .section-title { display:flex; align-items:center; gap:6px; font-size:12px; font-weight:600;
+                   color:var(--text); margin:0 0 10px; }
+  .section-title .dot { width:6px; height:6px; border-radius:50%; background:var(--red); flex:none; }
+  .field { margin-bottom:10px; }
+  .field:last-child { margin-bottom:0; }
+  .field-label { display:block; font-size:11px; font-weight:500; color:var(--text); margin:0 0 4px; }
+  .hint { font-size:10px; line-height:1.45; color:var(--muted); margin:4px 0 0; }
+  .field-grid { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+
+  /* 开关行：文字在左，开关在右 */
+  .switch-row { display:flex; align-items:center; gap:10px; padding:8px 0; margin:0; cursor:pointer;
+                border-top:1px solid #f1f5f9; }
+  .switch-row:first-of-type { border-top:0; }
+  .switch-row .switch-text { flex:1; min-width:0; font-size:12px; color:var(--text); }
+  .switch-row .switch-text strong { font-weight:600; }
+  .switch-row .hint { margin:2px 0 0; }
+  /* 自绘开关：保留原生 checkbox 语义与可点击区域（不隐藏元素） */
+  input.switch { appearance:none; -webkit-appearance:none; width:34px; height:20px; min-width:34px;
+                 border-radius:999px; background:#cbd5e1; border:1px solid transparent; position:relative;
+                 cursor:pointer; padding:0; margin:0; transition:background var(--dur) var(--ease); }
+  input.switch::after { content:""; position:absolute; top:2px; left:2px; width:14px; height:14px; border-radius:50%;
+                        background:#fff; box-shadow:0 1px 2px rgba(15,23,42,.25);
+                        transition:transform var(--dur) var(--ease); }
+  input.switch:checked { background:var(--red); }
+  input.switch:checked::after { transform:translateX(14px); }
+  input.switch:hover { background:#b6c2d1; }
+  input.switch:checked:hover { background:#e91e3a; }
+
+  /* 限额/阈值表 */
+  .quota-grid { display:grid; grid-template-columns:1fr 68px 68px; gap:6px 8px; align-items:center; }
+  .quota-grid .head { font-size:10px; color:var(--muted); text-align:center; }
+  .quota-grid .head:first-child { text-align:left; }
+  .quota-grid .name { font-size:12px; display:flex; align-items:center; gap:5px; }
+  .quota-grid input { padding:5px 7px; }
+
+  /* 抽屉底部：吸底保存状态 */
+  .drawer-foot { position:sticky; bottom:0; background:#fff; border-top:1px solid var(--line);
+                 padding:10px 14px; display:flex; align-items:center; gap:8px; }
+  .drawer-foot .row { flex:1; }
+  #saveHint { flex:1; margin:0; }
+  #saveHint.ok { color:var(--green); }
+  #saveHint.err { color:var(--red); }
+
+  @keyframes fade-in { from { opacity:0; } to { opacity:1; } }
+  @keyframes slide-in { from { transform:translateX(16px); opacity:.6; } to { transform:translateX(0); opacity:1; } }
+  /* 尊重系统减弱动效设置 */
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation-duration:1ms !important; transition-duration:1ms !important; }
+  }
 </style>
 </head>
 <body>
 <header>
   <h1>小红书 AI 互动助手</h1>
   <span id="state" class="badge idle">idle</span>
+  <button id="openSettings" class="icon-btn" title="设置" aria-label="打开设置">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <circle cx="12" cy="12" r="3"></circle>
+      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1.08-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1.08 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+    </svg>
+  </button>
 </header>
 <div class="wrap">
   <div class="card">
@@ -69,41 +163,6 @@
   </div>
 
   <div class="card">
-    <h2>本次运行</h2>
-    <div class="stat" id="stats"></div>
-  </div>
-
-  <div class="card">
-    <h2>配置</h2>
-    <label>任务阶段（1=只读 2=AI建议 3=受控互动）</label>
-    <select id="stage"><option value="1">1 · 只读探测</option><option value="2">2 · AI 建议</option><option value="3">3 · 受控互动</option></select>
-    <label>扫描卡片数（累计达到后自动结束）</label>
-    <input id="maxCards" type="number" min="1" max="10000" />
-    <label>卡片间隔（毫秒，卡片之间的等待时间；最低 500）</label>
-    <input id="actionPauseMs" type="number" min="500" step="500" />
-    <label>兴趣主题（逗号分隔）</label>
-    <textarea id="topics"></textarea>
-    <label>排除词（逗号分隔）</label>
-    <textarea id="exclude"></textarea>
-    <label>API 密钥（保存在本机浏览器，不会随配置导出）</label>
-    <input id="apiKey" type="password" placeholder="sk-..." />
-    <label>模型</label>
-    <input id="model" />
-    <label style="margin-top:6px;"><strong>自动互动动作开关</strong>（阶段3生效，可自由组合）</label>
-    <div class="action-switches">
-      <label><input id="enableLike" type="checkbox" /> 点赞</label>
-      <label><input id="enableFavorite" type="checkbox" /> 收藏</label>
-      <label><input id="enableFollow" type="checkbox" /> 关注</label>
-      <label><input id="autoComment" type="checkbox" /> 评论</label>
-    </div>
-    <label><input id="enableVision" type="checkbox" /> <strong>图片识别</strong>（把封面图一起发给模型，判断更准；失败自动降级为纯文本）</label>
-    <div class="row" style="margin-top:8px;">
-      <button id="exportAudit">导出审计 JSON</button>
-    </div>
-    <div id="saveHint" class="muted">修改配置后自动保存到本机，下次启动生效。</div>
-  </div>
-
-  <div class="card">
     <div class="log-header">
       <h2>实时日志</h2>
       <label class="log-actions"><input id="autoScroll" type="checkbox" checked /> 自动滚动</label>
@@ -115,8 +174,21 @@
   </div>
 
   <div class="card">
-    <h2>评论草稿（自动评论开启后也会发布）</h2>
-    <div id="drafts"><div class="muted">暂无草稿</div></div>
+    <h2>本次运行</h2>
+    <div class="stat" id="stats"></div>
+  </div>
+
+  <div class="card">
+    <h2>历史累计</h2>
+    <div class="stat" id="totals"></div>
+    <div class="muted" style="margin-top:6px;">跨任务累计的成功次数（来自本机审计库）。</div>
+  </div>
+
+  <div class="card">
+    <details id="draftsCard">
+      <summary>评论草稿 <span id="draftsCount" class="muted"></span>（自动评论开启后也会发布）</summary>
+      <div id="drafts" style="margin-top:8px;"><div class="muted">暂无草稿</div></div>
+    </details>
   </div>
 
   <div class="card">
@@ -124,13 +196,121 @@
       <summary>使用提示与合规说明</summary>
       <div class="muted" style="margin-top:8px;">
         1. 先在已登录的小红书标签页保持页面可见；SW 休眠时通过 alarms 每 30 秒推进一步。<br />
-        2. 阶段 1 不调用 AI、不互动；阶段 2 仅判定与草稿；阶段 3 才执行互动，具体执行哪些动作由上面的开关决定（如只点赞+收藏、不关注不评论）。<br />
+        2. 阶段 1 不调用 AI、不互动；阶段 2 仅判定与草稿；阶段 3 才执行互动，具体执行哪些动作由设置里的开关决定（如只点赞+收藏、不关注不评论）。<br />
         3. 出现验证码、登录失效会暂停，人工处理后点「恢复」。<br />
         4. 本扩展不绕过平台风控。自动评论依赖页面选择器，页面改版可能失败并暂停。<br />
         5. 标签页关闭或扩展重载后不自动恢复执行。
       </div>
     </details>
   </div>
+</div>
+
+<div id="settingsOverlay" class="overlay" hidden>
+  <aside class="drawer" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+    <div class="drawer-head">
+      <div style="flex:1;">
+        <h2 id="settingsTitle">设置</h2>
+        <div class="sub">修改后自动保存到本机</div>
+      </div>
+      <button id="closeSettings" class="icon-btn" title="关闭" aria-label="关闭设置">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+          <path d="M18 6 6 18M6 6l12 12"></path>
+        </svg>
+      </button>
+    </div>
+    <div class="drawer-body">
+      <section class="section">
+        <h3 class="section-title"><span class="dot"></span>任务</h3>
+        <div class="field">
+          <label class="field-label" for="stage">任务阶段</label>
+          <select id="stage"><option value="1">1 · 只读探测</option><option value="2">2 · AI 建议</option><option value="3">3 · 受控互动</option></select>
+          <p class="hint">1=只读，2=只做 AI 判定与草稿，3=按开关执行互动。</p>
+        </div>
+        <div class="field-grid">
+          <div class="field">
+            <label class="field-label" for="maxCards">扫描卡片数</label>
+            <input id="maxCards" type="number" min="1" max="10000" />
+            <p class="hint">累计达到后自动结束。</p>
+          </div>
+          <div class="field">
+            <label class="field-label" for="actionPauseMs">卡片间隔（ms）</label>
+            <input id="actionPauseMs" type="number" min="500" step="500" />
+            <p class="hint">帖子之间的等待，最低 500。</p>
+          </div>
+        </div>
+        <label class="switch-row" for="skipOnFailure">
+          <span class="switch-text">
+            <strong>出错跳过</strong>
+            <p class="hint">某个帖子操作卡住或失败时跳过它继续执行。关闭（默认）= 出问题暂停，等待人工处理。</p>
+          </span>
+          <input id="skipOnFailure" class="switch" type="checkbox" />
+        </label>
+      </section>
+
+      <section class="section">
+        <h3 class="section-title"><span class="dot"></span>内容筛选</h3>
+        <div class="field">
+          <label class="field-label" for="topics">兴趣主题（逗号分隔）</label>
+          <textarea id="topics"></textarea>
+        </div>
+        <div class="field">
+          <label class="field-label" for="exclude">排除词（逗号分隔）</label>
+          <textarea id="exclude"></textarea>
+        </div>
+      </section>
+
+      <section class="section">
+        <h3 class="section-title"><span class="dot"></span>AI 模型</h3>
+        <div class="field">
+          <label class="field-label" for="apiKey">API 密钥</label>
+          <input id="apiKey" type="password" placeholder="sk-..." />
+          <p class="hint">保存在本机浏览器，不会随配置导出。</p>
+        </div>
+        <div class="field">
+          <label class="field-label" for="model">模型</label>
+          <input id="model" />
+        </div>
+      </section>
+
+      <section class="section">
+        <h3 class="section-title"><span class="dot"></span>互动动作</h3>
+        <label class="switch-row" for="enableLike"><span class="switch-text">点赞</span><input id="enableLike" class="switch" type="checkbox" /></label>
+        <label class="switch-row" for="enableFavorite"><span class="switch-text">收藏</span><input id="enableFavorite" class="switch" type="checkbox" /></label>
+        <label class="switch-row" for="enableFollow"><span class="switch-text">关注</span><input id="enableFollow" class="switch" type="checkbox" /></label>
+        <label class="switch-row" for="autoComment"><span class="switch-text">评论</span><input id="autoComment" class="switch" type="checkbox" /></label>
+        <label class="switch-row" for="enableVision">
+          <span class="switch-text">
+            <strong>图片识别</strong>
+            <p class="hint">把封面图一起发给模型，判断更准；失败自动降级为纯文本。</p>
+          </span>
+          <input id="enableVision" class="switch" type="checkbox" />
+        </label>
+        <div class="field" style="margin-top:10px;">
+          <label class="field-label" for="draftMaxLength">评论草稿目标字数</label>
+          <input id="draftMaxLength" type="number" min="5" max="200" step="1" />
+          <p class="hint">默认 20，仅作为提示词要求，超长不截断。</p>
+        </div>
+      </section>
+
+      <section class="section">
+        <h3 class="section-title"><span class="dot"></span>每日上限与相关性阈值</h3>
+        <div class="quota-grid">
+          <span class="head">动作</span><span class="head">每日上限</span><span class="head">阈值 (0-1)</span>
+          <span class="name">点赞</span><input id="likeLimit" type="number" min="0" step="1" aria-label="点赞每日上限" /><input id="thresholdLike" type="number" min="0" max="1" step="0.05" aria-label="点赞阈值" />
+          <span class="name">收藏</span><input id="favoriteLimit" type="number" min="0" step="1" aria-label="收藏每日上限" /><input id="thresholdFavorite" type="number" min="0" max="1" step="0.05" aria-label="收藏阈值" />
+          <span class="name">关注</span><input id="followLimit" type="number" min="0" step="1" aria-label="关注每日上限" /><input id="thresholdFollow" type="number" min="0" max="1" step="0.05" aria-label="关注阈值" />
+          <span class="name">评论</span><input id="commentLimit" type="number" min="0" step="1" aria-label="评论每日上限" /><input id="thresholdDraftComment" type="number" min="0" max="1" step="0.05" aria-label="评论阈值" />
+        </div>
+        <p class="hint">每日上限按当天成功次数统计，达到后该动作不再执行（评论达到上限后不再生成/发布）。阈值指 AI 相关性分数需达到的最低值。</p>
+      </section>
+    </div>
+    <div class="drawer-foot">
+      <div class="row">
+        <button id="exportAudit">导出审计 JSON</button>
+      </div>
+      <div id="saveHint" class="muted">修改配置后自动保存到本机，下次启动生效。</div>
+    </div>
+  </aside>
 </div>
 <script src="panel.js"></script>
 </body>

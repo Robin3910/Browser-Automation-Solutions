@@ -20,8 +20,29 @@ function escapeHtml(s: string): string {
 
 let configLoaded = false;
 
+/** 阈值必须落在 0-1；空值回退默认 */
+function clamp01(raw: string, fallback: number): number {
+  const n = Number(raw);
+  if (raw.trim() === '' || Number.isNaN(n)) return fallback;
+  return Math.min(1, Math.max(0, n));
+}
+
+/** 每日上限必须为非负整数；空值回退默认 */
+function clampLimit(raw: string, fallback: number): number {
+  const n = Number(raw);
+  if (raw.trim() === '' || Number.isNaN(n)) return fallback;
+  return Math.max(0, Math.round(n));
+}
+
+/** 草稿长度钳制在 schema 允许的 5-200 之间 */
+function clampLength(raw: string, fallback: number): number {
+  const n = Number(raw);
+  if (raw.trim() === '' || Number.isNaN(n)) return fallback;
+  return Math.min(200, Math.max(5, Math.round(n)));
+}
+
 async function refresh(): Promise<void> {
-  const status = await send<{ state: string; reason?: string; stage: number; summary: Record<string, number>; events: AppEvent[]; tabActive: boolean }>({ type: 'GET_STATUS' });
+  const status = await send<{ state: string; reason?: string; stage: number; summary: Record<string, number>; totals?: Record<string, number>; events: AppEvent[]; tabActive: boolean }>({ type: 'GET_STATUS' });
   const badge = $('state');
   badge.textContent = status.state;
   badge.className = `badge ${status.state}`;
@@ -45,10 +66,18 @@ async function refresh(): Promise<void> {
   const s = status.summary;
   const fields: Array<[string, number | undefined]> = [
     ['扫描', s.cardsScanned], ['去重', s.cardsSkippedDuplicate], ['排除', s.cardsSkippedExcluded], ['判定', s.decisionsMade],
+    ['点赞', s.likeConfirmed], ['收藏', s.favoriteConfirmed], ['关注', s.followConfirmed],
     ['确认', s.actionsConfirmed], ['未知', s.actionsUnknown], ['失败', s.actionsFailed], ['草稿', s.draftsCreated],
     ['评论', s.commentsPublished],
   ];
   $('stats').innerHTML = fields.map(([k, v]) => `<div>${k}<b>${v ?? 0}</b></div>`).join('');
+
+  // 历史累计（跨任务，来自审计库）
+  const t = status.totals ?? {};
+  const totalFields: Array<[string, number | undefined]> = [
+    ['点赞', t.like], ['收藏', t.favorite], ['关注', t.follow], ['评论', t.comment],
+  ];
+  $('totals').innerHTML = totalFields.map(([k, v]) => `<div>${k}<b>${v ?? 0}</b></div>`).join('');
 
   // 日志滚动：仅在用户没有主动上翻时自动跟随底部；改 innerHTML 会重置 scrollTop，需手动恢复
   const ev = $('events');
@@ -74,6 +103,7 @@ async function loadConfig(): Promise<void> {
   input('stage').value = String(config.task.stage);
   (input('maxCards') as HTMLInputElement).value = String(config.task.maxCardsPerSession);
   (input('actionPauseMs') as HTMLInputElement).value = String(config.task.actionPauseMs);
+  (input('skipOnFailure') as HTMLInputElement).checked = config.task.skipOnFailure;
   (input('enableLike') as HTMLInputElement).checked = config.actions.like.enabled;
   (input('enableFavorite') as HTMLInputElement).checked = config.actions.favorite.enabled;
   (input('enableFollow') as HTMLInputElement).checked = config.actions.follow.enabled;
@@ -83,11 +113,23 @@ async function loadConfig(): Promise<void> {
   input('exclude').value = config.task.excludeKeywords.join('，');
   input('model').value = config.ai.model;
   input('apiKey').value = config.ai.apiKey ?? '';
+  (input('draftMaxLength') as HTMLInputElement).value = String(config.ai.draftMaxLength);
+  // 每日上限与相关性阈值
+  (input('likeLimit') as HTMLInputElement).value = String(config.actions.like.dailyLimit);
+  (input('favoriteLimit') as HTMLInputElement).value = String(config.actions.favorite.dailyLimit);
+  (input('followLimit') as HTMLInputElement).value = String(config.actions.follow.dailyLimit);
+  (input('commentLimit') as HTMLInputElement).value = String(config.actions.comment.dailyLimit);
+  (input('thresholdLike') as HTMLInputElement).value = String(config.thresholds.like);
+  (input('thresholdFavorite') as HTMLInputElement).value = String(config.thresholds.favorite);
+  (input('thresholdFollow') as HTMLInputElement).value = String(config.thresholds.follow);
+  (input('thresholdDraftComment') as HTMLInputElement).value = String(config.thresholds.draftComment);
   configLoaded = true;
 }
 
 async function refreshDrafts(): Promise<void> {
   const { drafts } = await send<{ drafts: Array<Record<string, unknown>> }>({ type: 'LIST_DRAFTS' });
+  // 折叠时也能看到草稿数量
+  $('draftsCount').textContent = drafts.length ? `· ${drafts.length} 条` : '';
   if (!drafts.length) {
     $('drafts').innerHTML = '<div class="muted">暂无草稿</div>';
     return;
@@ -122,7 +164,9 @@ $('pause').onclick = async () => { await send({ type: 'PAUSE_RUN' }); await refr
 $('resume').onclick = async () => { await send({ type: 'RESUME_RUN' }); await refresh(); };
 $('stop').onclick = async () => { await send({ type: 'STOP_RUN' }); await refresh(); };
 
-const CONFIG_INPUT_IDS = ['stage', 'maxCards', 'actionPauseMs', 'topics', 'exclude', 'apiKey', 'model', 'enableLike', 'enableFavorite', 'enableFollow', 'autoComment', 'enableVision'];
+const CONFIG_INPUT_IDS = ['stage', 'maxCards', 'actionPauseMs', 'skipOnFailure', 'topics', 'exclude', 'apiKey', 'model', 'enableLike', 'enableFavorite', 'enableFollow', 'autoComment', 'enableVision', 'draftMaxLength',
+  'likeLimit', 'favoriteLimit', 'followLimit', 'commentLimit',
+  'thresholdLike', 'thresholdFavorite', 'thresholdFollow', 'thresholdDraftComment'];
 
 let saving = false;
 let pendingSave = false;
@@ -141,18 +185,27 @@ async function saveConfig(): Promise<void> {
         stage: Number(input('stage').value),
         maxCardsPerSession: Number((input('maxCards') as HTMLInputElement).value) || 100,
         actionPauseMs: Math.max(500, Number((input('actionPauseMs') as HTMLInputElement).value) || 3000),
+        skipOnFailure: (input('skipOnFailure') as HTMLInputElement).checked,
         interestTopics: finalTopics,
         excludeKeywords: input('exclude').value.split(/[,，]/).map((s) => s.trim()).filter(Boolean),
       },
-      ai: { model: input('model').value.trim() || 'deepseek-v4-flash', apiKey: input('apiKey').value.trim(), autoComment: (input('autoComment') as HTMLInputElement).checked, enableVision: (input('enableVision') as HTMLInputElement).checked },
+      ai: { model: input('model').value.trim() || 'deepseek-v4-flash', apiKey: input('apiKey').value.trim(), autoComment: (input('autoComment') as HTMLInputElement).checked, enableVision: (input('enableVision') as HTMLInputElement).checked, draftMaxLength: clampLength(input('draftMaxLength').value, 20) },
+      thresholds: {
+        like: clamp01(input('thresholdLike').value, 0.4),
+        favorite: clamp01(input('thresholdFavorite').value, 0.5),
+        follow: clamp01(input('thresholdFollow').value, 0.3),
+        draftComment: clamp01(input('thresholdDraftComment').value, 0.4),
+      },
       actions: {
-        like: { enabled: (input('enableLike') as HTMLInputElement).checked },
-        favorite: { enabled: (input('enableFavorite') as HTMLInputElement).checked },
-        follow: { enabled: (input('enableFollow') as HTMLInputElement).checked },
+        like: { enabled: (input('enableLike') as HTMLInputElement).checked, dailyLimit: clampLimit(input('likeLimit').value, 30) },
+        favorite: { enabled: (input('enableFavorite') as HTMLInputElement).checked, dailyLimit: clampLimit(input('favoriteLimit').value, 15) },
+        follow: { enabled: (input('enableFollow') as HTMLInputElement).checked, dailyLimit: clampLimit(input('followLimit').value, 10) },
+        comment: { dailyLimit: clampLimit(input('commentLimit').value, 10) },
       },
     };
     const result = await send<{ ok: boolean; config?: AppConfig }>({ type: 'SET_CONFIG', config: patch });
     if (result.ok) {
+      $('saveHint').className = 'muted ok';
       $('saveHint').textContent = `✓ 已自动保存 · ${new Date().toLocaleTimeString()}`;
       if (result.config) {
         input('topics').value = result.config.task.interestTopics.join('，');
@@ -162,14 +215,25 @@ async function saveConfig(): Promise<void> {
         (input('actionPauseMs') as HTMLInputElement).value = String(result.config.task.actionPauseMs);
         (input('autoComment') as HTMLInputElement).checked = result.config.ai.autoComment;
         (input('enableVision') as HTMLInputElement).checked = result.config.ai.enableVision;
+        (input('draftMaxLength') as HTMLInputElement).value = String(result.config.ai.draftMaxLength);
         (input('enableLike') as HTMLInputElement).checked = result.config.actions.like.enabled;
         (input('enableFavorite') as HTMLInputElement).checked = result.config.actions.favorite.enabled;
         (input('enableFollow') as HTMLInputElement).checked = result.config.actions.follow.enabled;
+        (input('likeLimit') as HTMLInputElement).value = String(result.config.actions.like.dailyLimit);
+        (input('favoriteLimit') as HTMLInputElement).value = String(result.config.actions.favorite.dailyLimit);
+        (input('followLimit') as HTMLInputElement).value = String(result.config.actions.follow.dailyLimit);
+        (input('commentLimit') as HTMLInputElement).value = String(result.config.actions.comment.dailyLimit);
+        (input('thresholdLike') as HTMLInputElement).value = String(result.config.thresholds.like);
+        (input('thresholdFavorite') as HTMLInputElement).value = String(result.config.thresholds.favorite);
+        (input('thresholdFollow') as HTMLInputElement).value = String(result.config.thresholds.follow);
+        (input('thresholdDraftComment') as HTMLInputElement).value = String(result.config.thresholds.draftComment);
       }
     } else {
+      $('saveHint').className = 'muted err';
       $('saveHint').textContent = '✗ 自动保存失败，请稍后重试';
     }
   } catch (err) {
+    $('saveHint').className = 'muted err';
     $('saveHint').textContent = `✗ 自动保存失败：${(err as Error).message}`;
   } finally {
     saving = false;
@@ -225,6 +289,24 @@ $('copyLogs').onclick = async () => {
   btn.textContent = '已复制 ✓';
   setTimeout(() => { btn.textContent = '复制日志'; }, 1500);
 };
+
+// 设置抽屉：齿轮打开，遮罩/关闭按钮/Esc 关闭
+const overlay = $('settingsOverlay') as HTMLDivElement;
+const openSettings = $('openSettings') as HTMLButtonElement;
+const closeSettings = $('closeSettings') as HTMLButtonElement;
+
+function setSettingsOpen(open: boolean): void {
+  overlay.hidden = !open;
+  if (open) closeSettings.focus();
+  else openSettings.focus();
+}
+
+openSettings.onclick = () => setSettingsOpen(true);
+closeSettings.onclick = () => setSettingsOpen(false);
+overlay.addEventListener('click', (e) => { if (e.target === overlay) setSettingsOpen(false); });
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && !overlay.hidden) setSettingsOpen(false);
+});
 
 void refresh();
 setInterval(() => { void refresh(); }, 2500);

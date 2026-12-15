@@ -4071,15 +4071,17 @@
     }).default({}),
     task: external_exports.object({
       /** 1=只读探测 2=AI 建议 3=受控自动互动 */
-      stage: external_exports.union([external_exports.literal(1), external_exports.literal(2), external_exports.literal(3)]).default(1),
+      stage: external_exports.union([external_exports.literal(1), external_exports.literal(2), external_exports.literal(3)]).default(3),
       interestTopics: external_exports.array(external_exports.string().min(1)).min(1),
       excludeKeywords: external_exports.array(external_exports.string()).default([]),
       /** 整个任务的目标扫描数：累计达到后结束；未达到则持续滚动 */
-      maxCardsPerSession: external_exports.number().int().min(1).max(1e4).default(100),
+      maxCardsPerSession: external_exports.number().int().min(1).max(1e4).default(30),
       scrollPauseMs: external_exports.number().int().min(500).default(2500),
       /** 卡片之间/每个步骤之间的间隔（毫秒），可在侧边栏配置 */
       actionPauseMs: external_exports.number().int().min(500).default(3e3),
       maxConsecutiveFailures: external_exports.number().int().min(1).default(3),
+      /** 出错时跳过当前帖子继续（默认关闭：出问题暂停等待人工处理） */
+      skipOnFailure: external_exports.boolean().default(false),
       /** 排除词过滤：曝光模式下默认关闭，任何帖子都进入判断 */
       enableExcludeFilter: external_exports.boolean().default(false),
       blockedPostTypes: external_exports.array(PostTypeEnum).default([]),
@@ -4107,6 +4109,8 @@
       sendTemperature: external_exports.boolean().default(true),
       /** 自动发布评论（需用户显式开启，默认关闭；合规风险自负） */
       autoComment: external_exports.boolean().default(false),
+      /** 评论草稿目标字数：仅用于提示词约束，超长不截断 */
+      draftMaxLength: external_exports.number().int().min(5).max(200).default(20),
       /** 多模态识别：把封面图一起发给模型（默认开启，失败自动降级为纯文本） */
       enableVision: external_exports.boolean().default(true)
     }).default({}),
@@ -4120,19 +4124,21 @@
     actions: external_exports.object({
       like: ActionSwitchSchema.default({
         enabled: true,
-        dailyLimit: 30,
+        dailyLimit: 9999,
         cooldownMs: 6e4
       }),
       favorite: ActionSwitchSchema.default({
         enabled: true,
-        dailyLimit: 15,
+        dailyLimit: 9999,
         cooldownMs: 12e4
       }),
       follow: ActionSwitchSchema.default({
-        enabled: false,
-        dailyLimit: 10,
+        enabled: true,
+        dailyLimit: 9999,
         cooldownMs: 3e5
-      })
+      }),
+      /** 自动评论的每日上限（与 like/favorite/follow 分开统计；0 = 不限制之外的意图由 UI 说明） */
+      comment: external_exports.object({ dailyLimit: external_exports.number().int().min(0).default(9999) }).default({})
     }).default({}),
     server: external_exports.object({
       port: external_exports.number().int().min(1).max(65535).default(3123)
@@ -4149,7 +4155,7 @@
   });
 
   // extension/src/shared/storage.ts
-  var EXT_DEFAULT_TOPICS = ["\u5927\u9EC4", "EA", "\u9EC4\u91D1", "\u5916\u6C47"];
+  var EXT_DEFAULT_TOPICS = ["\u5927\u9EC4", "EA", "\u9EC4\u91D1", "\u5916\u6C47", "MT5", "MT4", "\u6C83\u4EC0", "\u9E70\u6D3E", "\u9E3D\u6D3E", "\u7F8E\u8054\u50A8", "FOMC", "\u8BAE\u606F\u4F1A\u8BAE\u52A0\u606F\u964D\u606F"];
 
   // extension/src/panel/index.ts
   var $ = (id) => document.getElementById(id);
@@ -4162,6 +4168,21 @@
     return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] ?? c);
   }
   var configLoaded = false;
+  function clamp01(raw, fallback) {
+    const n = Number(raw);
+    if (raw.trim() === "" || Number.isNaN(n)) return fallback;
+    return Math.min(1, Math.max(0, n));
+  }
+  function clampLimit(raw, fallback) {
+    const n = Number(raw);
+    if (raw.trim() === "" || Number.isNaN(n)) return fallback;
+    return Math.max(0, Math.round(n));
+  }
+  function clampLength(raw, fallback) {
+    const n = Number(raw);
+    if (raw.trim() === "" || Number.isNaN(n)) return fallback;
+    return Math.min(200, Math.max(5, Math.round(n)));
+  }
   async function refresh() {
     const status = await send({ type: "GET_STATUS" });
     const badge = $("state");
@@ -4184,6 +4205,9 @@
       ["\u53BB\u91CD", s.cardsSkippedDuplicate],
       ["\u6392\u9664", s.cardsSkippedExcluded],
       ["\u5224\u5B9A", s.decisionsMade],
+      ["\u70B9\u8D5E", s.likeConfirmed],
+      ["\u6536\u85CF", s.favoriteConfirmed],
+      ["\u5173\u6CE8", s.followConfirmed],
       ["\u786E\u8BA4", s.actionsConfirmed],
       ["\u672A\u77E5", s.actionsUnknown],
       ["\u5931\u8D25", s.actionsFailed],
@@ -4191,6 +4215,14 @@
       ["\u8BC4\u8BBA", s.commentsPublished]
     ];
     $("stats").innerHTML = fields.map(([k, v]) => `<div>${k}<b>${v ?? 0}</b></div>`).join("");
+    const t = status.totals ?? {};
+    const totalFields = [
+      ["\u70B9\u8D5E", t.like],
+      ["\u6536\u85CF", t.favorite],
+      ["\u5173\u6CE8", t.follow],
+      ["\u8BC4\u8BBA", t.comment]
+    ];
+    $("totals").innerHTML = totalFields.map(([k, v]) => `<div>${k}<b>${v ?? 0}</b></div>`).join("");
     const ev = $("events");
     const prevScrollTop = ev.scrollTop;
     const prevScrollHeight = ev.scrollHeight;
@@ -4210,6 +4242,7 @@
     input("stage").value = String(config.task.stage);
     input("maxCards").value = String(config.task.maxCardsPerSession);
     input("actionPauseMs").value = String(config.task.actionPauseMs);
+    input("skipOnFailure").checked = config.task.skipOnFailure;
     input("enableLike").checked = config.actions.like.enabled;
     input("enableFavorite").checked = config.actions.favorite.enabled;
     input("enableFollow").checked = config.actions.follow.enabled;
@@ -4219,10 +4252,20 @@
     input("exclude").value = config.task.excludeKeywords.join("\uFF0C");
     input("model").value = config.ai.model;
     input("apiKey").value = config.ai.apiKey ?? "";
+    input("draftMaxLength").value = String(config.ai.draftMaxLength);
+    input("likeLimit").value = String(config.actions.like.dailyLimit);
+    input("favoriteLimit").value = String(config.actions.favorite.dailyLimit);
+    input("followLimit").value = String(config.actions.follow.dailyLimit);
+    input("commentLimit").value = String(config.actions.comment.dailyLimit);
+    input("thresholdLike").value = String(config.thresholds.like);
+    input("thresholdFavorite").value = String(config.thresholds.favorite);
+    input("thresholdFollow").value = String(config.thresholds.follow);
+    input("thresholdDraftComment").value = String(config.thresholds.draftComment);
     configLoaded = true;
   }
   async function refreshDrafts() {
     const { drafts } = await send({ type: "LIST_DRAFTS" });
+    $("draftsCount").textContent = drafts.length ? `\xB7 ${drafts.length} \u6761` : "";
     if (!drafts.length) {
       $("drafts").innerHTML = '<div class="muted">\u6682\u65E0\u8349\u7A3F</div>';
       return;
@@ -4264,7 +4307,30 @@
     await send({ type: "STOP_RUN" });
     await refresh();
   };
-  var CONFIG_INPUT_IDS = ["stage", "maxCards", "actionPauseMs", "topics", "exclude", "apiKey", "model", "enableLike", "enableFavorite", "enableFollow", "autoComment", "enableVision"];
+  var CONFIG_INPUT_IDS = [
+    "stage",
+    "maxCards",
+    "actionPauseMs",
+    "skipOnFailure",
+    "topics",
+    "exclude",
+    "apiKey",
+    "model",
+    "enableLike",
+    "enableFavorite",
+    "enableFollow",
+    "autoComment",
+    "enableVision",
+    "draftMaxLength",
+    "likeLimit",
+    "favoriteLimit",
+    "followLimit",
+    "commentLimit",
+    "thresholdLike",
+    "thresholdFavorite",
+    "thresholdFollow",
+    "thresholdDraftComment"
+  ];
   var saving = false;
   var pendingSave = false;
   async function saveConfig() {
@@ -4282,18 +4348,27 @@
           stage: Number(input("stage").value),
           maxCardsPerSession: Number(input("maxCards").value) || 100,
           actionPauseMs: Math.max(500, Number(input("actionPauseMs").value) || 3e3),
+          skipOnFailure: input("skipOnFailure").checked,
           interestTopics: finalTopics,
           excludeKeywords: input("exclude").value.split(/[,，]/).map((s) => s.trim()).filter(Boolean)
         },
-        ai: { model: input("model").value.trim() || "deepseek-v4-flash", apiKey: input("apiKey").value.trim(), autoComment: input("autoComment").checked, enableVision: input("enableVision").checked },
+        ai: { model: input("model").value.trim() || "deepseek-v4-flash", apiKey: input("apiKey").value.trim(), autoComment: input("autoComment").checked, enableVision: input("enableVision").checked, draftMaxLength: clampLength(input("draftMaxLength").value, 20) },
+        thresholds: {
+          like: clamp01(input("thresholdLike").value, 0.4),
+          favorite: clamp01(input("thresholdFavorite").value, 0.5),
+          follow: clamp01(input("thresholdFollow").value, 0.3),
+          draftComment: clamp01(input("thresholdDraftComment").value, 0.4)
+        },
         actions: {
-          like: { enabled: input("enableLike").checked },
-          favorite: { enabled: input("enableFavorite").checked },
-          follow: { enabled: input("enableFollow").checked }
+          like: { enabled: input("enableLike").checked, dailyLimit: clampLimit(input("likeLimit").value, 30) },
+          favorite: { enabled: input("enableFavorite").checked, dailyLimit: clampLimit(input("favoriteLimit").value, 15) },
+          follow: { enabled: input("enableFollow").checked, dailyLimit: clampLimit(input("followLimit").value, 10) },
+          comment: { dailyLimit: clampLimit(input("commentLimit").value, 10) }
         }
       };
       const result = await send({ type: "SET_CONFIG", config: patch });
       if (result.ok) {
+        $("saveHint").className = "muted ok";
         $("saveHint").textContent = `\u2713 \u5DF2\u81EA\u52A8\u4FDD\u5B58 \xB7 ${(/* @__PURE__ */ new Date()).toLocaleTimeString()}`;
         if (result.config) {
           input("topics").value = result.config.task.interestTopics.join("\uFF0C");
@@ -4303,14 +4378,25 @@
           input("actionPauseMs").value = String(result.config.task.actionPauseMs);
           input("autoComment").checked = result.config.ai.autoComment;
           input("enableVision").checked = result.config.ai.enableVision;
+          input("draftMaxLength").value = String(result.config.ai.draftMaxLength);
           input("enableLike").checked = result.config.actions.like.enabled;
           input("enableFavorite").checked = result.config.actions.favorite.enabled;
           input("enableFollow").checked = result.config.actions.follow.enabled;
+          input("likeLimit").value = String(result.config.actions.like.dailyLimit);
+          input("favoriteLimit").value = String(result.config.actions.favorite.dailyLimit);
+          input("followLimit").value = String(result.config.actions.follow.dailyLimit);
+          input("commentLimit").value = String(result.config.actions.comment.dailyLimit);
+          input("thresholdLike").value = String(result.config.thresholds.like);
+          input("thresholdFavorite").value = String(result.config.thresholds.favorite);
+          input("thresholdFollow").value = String(result.config.thresholds.follow);
+          input("thresholdDraftComment").value = String(result.config.thresholds.draftComment);
         }
       } else {
+        $("saveHint").className = "muted err";
         $("saveHint").textContent = "\u2717 \u81EA\u52A8\u4FDD\u5B58\u5931\u8D25\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5";
       }
     } catch (err) {
+      $("saveHint").className = "muted err";
       $("saveHint").textContent = `\u2717 \u81EA\u52A8\u4FDD\u5B58\u5931\u8D25\uFF1A${err.message}`;
     } finally {
       saving = false;
@@ -4363,6 +4449,22 @@
       btn.textContent = "\u590D\u5236\u65E5\u5FD7";
     }, 1500);
   };
+  var overlay = $("settingsOverlay");
+  var openSettings = $("openSettings");
+  var closeSettings = $("closeSettings");
+  function setSettingsOpen(open) {
+    overlay.hidden = !open;
+    if (open) closeSettings.focus();
+    else openSettings.focus();
+  }
+  openSettings.onclick = () => setSettingsOpen(true);
+  closeSettings.onclick = () => setSettingsOpen(false);
+  overlay.addEventListener("click", (e) => {
+    if (e.target === overlay) setSettingsOpen(false);
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !overlay.hidden) setSettingsOpen(false);
+  });
   void refresh();
   setInterval(() => {
     void refresh();

@@ -163,6 +163,24 @@ export class AuditStore {
     return row.n;
   }
 
+  /** 当日已发布评论数（用于评论日上限） */
+  countCommentsToday(): number {
+    const since = new Date();
+    since.setHours(0, 0, 0, 0);
+    const row = this.db
+      .prepare(
+        `SELECT COUNT(*) AS n FROM action_record
+         WHERE action = 'comment' AND outcome IN ('confirmed', 'already') AND created_at >= ?`,
+      )
+      .get(since.toISOString()) as { n: number };
+    return row.n;
+  }
+
+  /** 记录一次评论发布结果（沿用 action_record，action='comment'） */
+  saveComment(runId: string, textHash: string, outcome: ActionOutcome): void {
+    this.saveAction(runId, textHash, 'comment' as ActionType, outcome, null, null);
+  }
+
   /** 最近一次成功动作的时间（用于冷却） */
   lastActionAt(action: ActionType): number | null {
     const row = this.db
@@ -216,6 +234,19 @@ export class AuditStore {
     return this.db
       .prepare('SELECT * FROM action_record ORDER BY id DESC LIMIT ?')
       .all(limit) as Array<Record<string, unknown>>;
+  }
+
+  /** 历史累计成功次数（跨任务） */
+  totalsByAction(): Record<string, number> {
+    const rows = this.db
+      .prepare(
+        `SELECT action, COUNT(*) AS n FROM action_record
+         WHERE outcome IN ('confirmed', 'already') GROUP BY action`,
+      )
+      .all() as Array<{ action: string; n: number }>;
+    const totals: Record<string, number> = { like: 0, favorite: 0, follow: 0, comment: 0 };
+    for (const row of rows) totals[row.action] = row.n;
+    return totals;
   }
 
   close(): void {

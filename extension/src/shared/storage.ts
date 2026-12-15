@@ -8,7 +8,7 @@ import type { RunState, AppEvent, FeedCard, ActionType } from '../../../src/type
 const CONFIG_KEY = 'config';
 const STATE_KEY = 'runtimeState';
 
-export const EXT_DEFAULT_TOPICS = ['大黄', 'EA', '黄金', '外汇'];
+export const EXT_DEFAULT_TOPICS = ['大黄', 'EA', '黄金', '外汇','MT5','MT4','沃什','鹰派','鸽派','美联储','FOMC','议息会议加息降息'];
 
 const OLD_DEFAULT_TOPICS = ['AI 工具', '效率工具', '读书笔记'];
 
@@ -16,8 +16,8 @@ export async function getConfig(): Promise<AppConfig> {
   const result = await chrome.storage.local.get(CONFIG_KEY);
   if (!result[CONFIG_KEY]) {
     const defaults = ConfigSchema.parse(JSON.parse(configTemplate()));
-    // 扩展版默认只读阶段 1，最小值上限比 CLI 版保守
-    defaults.task.stage = 1;
+    // 扩展版默认阶段 3（受控互动），与用户期望的开箱即用保持一致
+    defaults.task.stage = 3;
     // 默认兴趣主题：大黄 / EA / 黄金 / 外汇
     defaults.task.interestTopics = [...EXT_DEFAULT_TOPICS];
     defaults.ai.baseUrl = 'https://api.deepseek.com';
@@ -70,7 +70,8 @@ export interface PersistedState {
   startedAt: string;
   summary: Required<Record<
     'cardsScanned' | 'cardsSkippedDuplicate' | 'cardsSkippedExcluded' | 'decisionsMade' |
-    'actionsConfirmed' | 'actionsUnknown' | 'actionsFailed' | 'draftsCreated' | 'commentsPublished',
+    'actionsConfirmed' | 'actionsUnknown' | 'actionsFailed' | 'draftsCreated' | 'commentsPublished' |
+    'likeConfirmed' | 'favoriteConfirmed' | 'followConfirmed',
     number
   >>;
   /** 已处理的卡片哈希（用于恢复后去重） */
@@ -114,6 +115,7 @@ export function emptyState(stage: number): PersistedState {
       cardsScanned: 0, cardsSkippedDuplicate: 0, cardsSkippedExcluded: 0,
       decisionsMade: 0,       actionsConfirmed: 0, actionsUnknown: 0, actionsFailed: 0,
       draftsCreated: 0, commentsPublished: 0,
+      likeConfirmed: 0, favoriteConfirmed: 0, followConfirmed: 0,
     },
     processed: [],
     queue: [],
@@ -121,9 +123,16 @@ export function emptyState(stage: number): PersistedState {
   };
 }
 
+/** 旧版持久化状态可能缺少新增的汇总字段，读取时补零，避免 panel 显示 undefined */
+export function normalizeState(state: PersistedState): PersistedState {
+  const base = emptyState(state.stage);
+  return { ...base, ...state, summary: { ...base.summary, ...state.summary } };
+}
+
 export async function getState(): Promise<PersistedState | null> {
   const result = await chrome.storage.session.get(STATE_KEY);
-  return (result[STATE_KEY] as PersistedState | undefined) ?? null;
+  const state = result[STATE_KEY] as PersistedState | undefined;
+  return state ? normalizeState(state) : null;
 }
 
 export async function saveState(state: PersistedState): Promise<void> {

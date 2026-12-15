@@ -383,39 +383,53 @@ export function selectFavoriteFolder(folderName: string): boolean {
  * 通过语义选择器定位评论输入框与发布按钮；找不到则失败暂停，不猜测点击。
  */
 export async function publishComment(draft: string): Promise<{ ok: boolean; reason?: string }> {
-  // 新版小红书：评论输入框初始不存在/不可见，必须先点“说点什么...”再出现 #content-textarea。
-  // 强制先点 trigger，避免命中隐藏或未激活的编辑器。
-  const trigger = firstVisible(document, [
-    '.no-comments .focus-comments',
-    '.comment-container .inner',
-    '.engage-bar .content-edit .inner',
-    '[data-xhs-comment-trigger]',
-  ]) ?? Array.from(document.querySelectorAll('span, div')).find(
-    (el) => el.children.length === 0 && /^(说点什么|点击评论)/.test((el.textContent ?? '').trim()) && isVisible(el),
-  ) ?? null;
-  if (trigger) {
-    trigger.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
-    await new Promise((r) => setTimeout(r, 400));
-  }
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  /** 随机间隔：避免机械式的固定节奏（默认 1s 左右） */
+  const jitter = (min = 700, max = 1300) => sleep(min + Math.random() * (max - min));
+  const realClick = (el: Element): void => {
+    // 先派发 mouse 事件序列，再由原生 click() 触发唯一的 click 事件
+    // （不能同时 dispatch click + click()，否则监听器会执行两次）
+    const opts = { bubbles: true, cancelable: true, view: window };
+    el.dispatchEvent(new MouseEvent('mouseover', opts));
+    el.dispatchEvent(new MouseEvent('mousedown', opts));
+    el.dispatchEvent(new MouseEvent('mouseup', opts));
+    (el as HTMLElement).click();
+  };
 
+  // 1) 先点击评论入口：「说点什么...」，找不到时退回同功能的「评论」按钮
+  const findTrigger = (): Element | null =>
+    firstVisible(document, ['[data-xhs-comment-trigger]'])
+    ?? Array.from(document.querySelectorAll('span, div')).find(
+      (el) => el.children.length === 0 && /^(说点什么|点击评论)/.test((el.textContent ?? '').trim()) && isVisible(el),
+    )
+    ?? Array.from(document.querySelectorAll('span, div')).find(
+      (el) => el.children.length === 0 && /^评论$/.test((el.textContent ?? '').trim()) && isVisible(el),
+    )
+    ?? null;
+  const trigger = findTrigger();
+  if (!trigger) return { ok: false, reason: '未找到「说点什么...」/「评论」评论入口' };
+  realClick(trigger);
+
+  // 2) 等待编辑器渲染（随机 1s 左右）
+  await jitter();
+
+  // 3) 点击可编辑输入区 <p id="content-textarea">
   let inputEl: HTMLElement | null = firstVisible<HTMLElement>(document, [
     '#content-textarea',
-    '.engage-bar .input-box [contenteditable="true"]',
-    '.engage-bar .content-edit [contenteditable="true"]',
+    '.content-input[contenteditable="true"]',
     '.input-box [contenteditable="true"]',
-    '.interact-container [contenteditable="true"]',
-    '.interact-container .content-input',
-    '[data-xhs-comment-input]',
-    'textarea[placeholder*="说点什么"]',
   ]);
   if (!inputEl) return { ok: false, reason: '未找到评论输入框（页面结构可能变化）' };
+  realClick(inputEl);
+  await jitter(200, 500);
 
   const isEditable = (el: Element): boolean =>
     !el.hasAttribute('readonly') && !el.hasAttribute('disabled') &&
     ((el as HTMLElement).isContentEditable === true || el.tagName === 'TEXTAREA' || el.tagName === 'INPUT');
   if (!isEditable(inputEl)) return { ok: false, reason: '评论输入框不可编辑' };
+  (inputEl as HTMLElement).focus();
 
-  // contenteditable / textarea 分别处理，用原生事件触发 Vue 响应式更新
+  // 4) 输入评论文字（contenteditable / textarea 分别处理，用原生事件触发 Vue 响应式更新）
   if (inputEl instanceof HTMLTextAreaElement || inputEl instanceof HTMLInputElement) {
     const proto = inputEl instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
     const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
@@ -432,22 +446,34 @@ export async function publishComment(draft: string): Promise<{ ok: boolean; reas
   }
   inputEl.dispatchEvent(new Event('input', { bubbles: true }));
   inputEl.dispatchEvent(new Event('change', { bubbles: true }));
-  await new Promise((r) => setTimeout(r, 300));
+  inputEl.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: draft }));
+  // Blob 形式：部分编辑器通过 beforeinput 接受输入
+  try {
+    inputEl.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, inputType: 'insertText', data: draft }));
+  } catch { /* 旧环境不支持 InputEvent 构造 */ }
+  await sleep(300);
 
-  // 发送按钮：example.html 中 .right-btn-area button.btn.submit，输入前 disabled+gray
-  const sendBtn = firstVisible(document, [
-    '.engage-bar .right-btn-area button.btn.submit',
-    '.interact-container .right-btn-area button.btn.submit',
-    '[data-xhs-comment-send]',
-  ]) ?? Array.from(document.querySelectorAll('button')).find(
-    (b) => /^(发送|发布)$/.test((b.textContent ?? '').trim()) && isVisible(b),
-  ) ?? null;
+  // 5) 点击「发送」：输入前是 disabled + gray，需等待其被 Vue 激活
+  let sendBtn: HTMLButtonElement | null = null;
+  const findSend = (): HTMLButtonElement | null =>
+    (firstVisible<HTMLButtonElement>(document, [
+      '[data-xhs-comment-send]',
+      '.right-btn-area button.btn.submit',
+      'button.btn.submit',
+    ]) ?? Array.from(document.querySelectorAll('button')).find(
+      (b) => /^(发送|发布)$/.test((b.textContent ?? '').trim()) && isVisible(b),
+    ) ?? null);
+  for (let i = 0; i < 20; i++) {
+    sendBtn = findSend();
+    if (sendBtn && !sendBtn.hasAttribute('disabled') && !sendBtn.classList.contains('gray')) break;
+    await sleep(100);
+  }
   if (!sendBtn) return { ok: false, reason: '未找到评论发布按钮' };
   if (sendBtn.hasAttribute('disabled') || sendBtn.classList.contains('gray')) {
     return { ok: false, reason: '发布按钮处于禁用状态（评论可能未正确输入）' };
   }
 
-  sendBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+  realClick(sendBtn);
 
   // 确认：输入框被清空 或 出现新评论文本
   const start = Date.now();
@@ -473,11 +499,11 @@ export async function executeBatch(
   const results: Array<{ action: string; result: ActionResponse | { ok: boolean; reason?: string } }> = [];
   const order = ['like', 'favorite', 'follow', 'comment'] as const;
   const sorted = [...actions].sort((a, b) => order.indexOf(a.action) - order.indexOf(b.action));
-  for (const item of sorted) {
-    // like 与 favorite 之间插入 1-2s 随机间隔，避免机械式连续点击
-    if (item.action === 'favorite' && sorted.some((a) => a.action === 'like')) {
-      await new Promise((r) => setTimeout(r, 1000 + Math.random() * 1000));
-    }
+  /** 动作之间的随机间隔：避免机械式连续点击 */
+  const jitter = () => new Promise((r) => setTimeout(r, 700 + Math.random() * 600));
+  for (let i = 0; i < sorted.length; i++) {
+    const item = sorted[i]!;
+    if (i > 0) await jitter();
     let result: ActionResponse | { ok: boolean; reason?: string };
     if (item.action === 'comment') {
       const text = item.text?.trim();

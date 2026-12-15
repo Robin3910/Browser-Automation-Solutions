@@ -92,13 +92,14 @@ export class PolicyEngine {
     return { approved, rejected, blocked: false };
   }
 
-  /** AI 建议草稿评论且达到阈值时允许生成草稿（阶段 2 起） */
+  /** AI 建议草稿评论且达到阈值时允许生成草稿（阶段 2 起），并受评论日上限约束 */
   canDraftComment(decision: AIDecision): boolean {
     return (
       this.config.task.stage >= 2 &&
       decision.suggested_actions.includes('draft_comment') &&
       decision.confidence >= this.config.minConfidence &&
       decision.relevance_score >= this.config.thresholds.draftComment &&
+      this.store.countCommentsToday() < this.config.actions.comment.dailyLimit &&
       typeof decision.comment_draft === 'string' &&
       decision.comment_draft.trim().length > 0
     );

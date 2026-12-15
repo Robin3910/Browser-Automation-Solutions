@@ -38,10 +38,10 @@ function decision(partial: Partial<AIDecision> = {}): AIDecision {
 test.describe('策略引擎', () => {
   test('高相关度时按动作开关放行，未启用的关注被拒绝', () => {
     const store = makeStore();
-    const engine = new PolicyEngine(makeConfig(), store);
+    const engine = new PolicyEngine(makeConfig((c) => { c.actions.follow.enabled = false; }), store);
     const verdict = engine.evaluate(decision());
     expect(verdict.blocked).toBe(false);
-    expect(verdict.approved).toEqual(['like', 'favorite']); // follow 默认未启用
+    expect(verdict.approved).toEqual(['like', 'favorite']); // follow 被显式关闭
     expect(verdict.rejected.find((r) => r.action === 'follow')?.reason).toContain('未启用');
     store.close();
   });
@@ -80,7 +80,7 @@ test.describe('策略引擎', () => {
 
   test('相关性未达动作阈值时逐项拒绝', () => {
     const store = makeStore();
-    const engine = new PolicyEngine(makeConfig(), store);
+    const engine = new PolicyEngine(makeConfig((c) => { c.actions.follow.enabled = false; }), store);
     const verdict = engine.evaluate(decision({ relevance_score: 0.45 }));
     expect(verdict.approved).toEqual(['like']); // like 阈值 0.4，favorite 阈值 0.5
     expect(verdict.rejected.find((r) => r.action === 'favorite')?.reason).toContain('阈值');
@@ -105,6 +105,31 @@ test.describe('策略引擎', () => {
     const verdict = engine.evaluate(decision());
     expect(verdict.approved).not.toContain('like');
     expect(verdict.rejected.find((r) => r.action === 'like')?.reason).toContain('配额');
+    store.close();
+  });
+
+  test('评论日上限用尽后不再生成草稿', () => {
+    const store = makeStore();
+    const config = makeConfig((c) => (c.actions.comment.dailyLimit = 1));
+    const engine = new PolicyEngine(config, store);
+    expect(engine.canDraftComment(decision())).toBe(true);
+    store.saveComment('run-test', 'hash1', 'confirmed');
+    expect(engine.canDraftComment(decision())).toBe(false);
+    store.close();
+  });
+
+  test('历史累计按动作汇总成功次数', () => {
+    const store = makeStore();
+    store.saveAction('run-test', 'hash1', 'like', 'confirmed', null, null);
+    store.saveAction('run-test', 'hash2', 'like', 'already', null, null);
+    store.saveAction('run-test', 'hash3', 'like', 'failed', null, null);
+    store.saveAction('run-test', 'hash4', 'favorite', 'confirmed', null, null);
+    store.saveComment('run-test', 'hash5', 'confirmed');
+    const totals = store.totalsByAction();
+    expect(totals.like).toBe(2);
+    expect(totals.favorite).toBe(1);
+    expect(totals.follow).toBe(0);
+    expect(totals.comment).toBe(1);
     store.close();
   });
 

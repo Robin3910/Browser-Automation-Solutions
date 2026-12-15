@@ -38,9 +38,14 @@ const SYSTEM_PROMPT = `你是小红书内容筛选助手。根据用户兴趣配
 - 只要标题/图片/话题中任一与用户兴趣沾边，就给 relevance_score >= 0.4 并建议 like/favorite。
 - "suspected_ad"/"sensitive"/"insufficient_info" 只作为备注标记，不代表拒绝互动。
 - 评论草稿仍然要贴合帖子内容（避免明显错乱），但内容类型不影响是否生成。
-- 图片内容与标题不一致时以图片为准并在 reason 里说明。`;
+- 图片内容与标题不一致时以图片为准并在 reason 里说明。
+【评论草稿红线】评论只用于刷存在感，是随口闲聊，不是分析或建议：
+- 绝对不能出现任何金融/投资字眼，例如：黄金、外汇、EA、K线、行情、走势、涨跌、多空、止损、止盈、仓位、杠杆、交易、策略、盈利、亏损、点差、MT4、MT5、量化、抄底、做多、做空。谐音、拼音缩写、拆字、英文缩写等变体同样禁止。
+- 不要点评、预测、询问或暗示价格与行情，也不要给投资建议。
+- 优先写轻松的吹水短句（如“看着好舒服”“学到了”“太真实了”），或只用 emoji 表情（如 👍✨😂），不要表情符号与金融词混搭。
+- 草稿要短、自然、像真人随手评论，避免营销腔。`;
 
-export function buildUserPrompt(card: FeedCard, interestTopics: string[]): string {
+export function buildUserPrompt(card: FeedCard, interestTopics: string[], draftMaxLength = 20): string {
   return [
     `用户兴趣：${interestTopics.join('、')}`,
     '',
@@ -48,6 +53,9 @@ export function buildUserPrompt(card: FeedCard, interestTopics: string[]): strin
     `作者：${card.authorName || '（未知）'}`,
     `话题标签：${card.hashtags.length ? card.hashtags.join(' ') : '（无）'}`,
     `正文摘要：${card.excerpt || '（无）'}`,
+    '',
+    `评论草稿要求：不超过 ${draftMaxLength} 个汉字，口语化、贴合帖子内容。`,
+    '评论目的只是刷存在感：纯吹水短句或 emoji 即可，严禁出现任何金融字眼（黄金、外汇、EA、K线、行情、涨跌、多空、止损、仓位、杠杆、交易、策略、盈亏等，含谐音/缩写/拆字变体），不要分析或预测行情。',
   ].join('\n');
 }
 
@@ -68,6 +76,8 @@ export interface AIClientOptions {
   extraBody?: Record<string, unknown>;
   /** 是否在请求体中发送 temperature（部分推理模型不支持） */
   sendTemperature?: boolean;
+  /** 评论草稿目标字数（默认 20）：仅用于提示词约束，超长不截断 */
+  draftMaxLength?: number;
 }
 
 export class AIError extends Error {
@@ -87,12 +97,13 @@ export class AIClient {
   constructor(private readonly opts: AIClientOptions) {}
 
   async decide(card: FeedCard, interestTopics: string[], image?: VisionInput): Promise<AIDecision> {
+    const draftMaxLength = this.opts.draftMaxLength ?? 20;
     const userContent: unknown = image
       ? [
-          { type: 'text', text: buildUserPrompt(card, interestTopics) },
+          { type: 'text', text: buildUserPrompt(card, interestTopics, draftMaxLength) },
           { type: 'image_url', image_url: { url: image.url } },
         ]
-      : buildUserPrompt(card, interestTopics);
+      : buildUserPrompt(card, interestTopics, draftMaxLength);
     const body: Record<string, unknown> = {
       model: this.opts.model,
       response_format: { type: 'json_object' },
@@ -178,6 +189,7 @@ export class AIClient {
         'invalid_output',
       );
     }
+    // 草稿长度只由提示词约束；模型偶尔超长时保留原文，不做截断
     return parsed.data;
   }
 }

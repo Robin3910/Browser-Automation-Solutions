@@ -4089,15 +4089,17 @@ var xhsExtBackground = (() => {
     }).default({}),
     task: external_exports.object({
       /** 1=只读探测 2=AI 建议 3=受控自动互动 */
-      stage: external_exports.union([external_exports.literal(1), external_exports.literal(2), external_exports.literal(3)]).default(1),
+      stage: external_exports.union([external_exports.literal(1), external_exports.literal(2), external_exports.literal(3)]).default(3),
       interestTopics: external_exports.array(external_exports.string().min(1)).min(1),
       excludeKeywords: external_exports.array(external_exports.string()).default([]),
       /** 整个任务的目标扫描数：累计达到后结束；未达到则持续滚动 */
-      maxCardsPerSession: external_exports.number().int().min(1).max(1e4).default(100),
+      maxCardsPerSession: external_exports.number().int().min(1).max(1e4).default(30),
       scrollPauseMs: external_exports.number().int().min(500).default(2500),
       /** 卡片之间/每个步骤之间的间隔（毫秒），可在侧边栏配置 */
       actionPauseMs: external_exports.number().int().min(500).default(3e3),
       maxConsecutiveFailures: external_exports.number().int().min(1).default(3),
+      /** 出错时跳过当前帖子继续（默认关闭：出问题暂停等待人工处理） */
+      skipOnFailure: external_exports.boolean().default(false),
       /** 排除词过滤：曝光模式下默认关闭，任何帖子都进入判断 */
       enableExcludeFilter: external_exports.boolean().default(false),
       blockedPostTypes: external_exports.array(PostTypeEnum).default([]),
@@ -4125,6 +4127,8 @@ var xhsExtBackground = (() => {
       sendTemperature: external_exports.boolean().default(true),
       /** 自动发布评论（需用户显式开启，默认关闭；合规风险自负） */
       autoComment: external_exports.boolean().default(false),
+      /** 评论草稿目标字数：仅用于提示词约束，超长不截断 */
+      draftMaxLength: external_exports.number().int().min(5).max(200).default(20),
       /** 多模态识别：把封面图一起发给模型（默认开启，失败自动降级为纯文本） */
       enableVision: external_exports.boolean().default(true)
     }).default({}),
@@ -4138,19 +4142,21 @@ var xhsExtBackground = (() => {
     actions: external_exports.object({
       like: ActionSwitchSchema.default({
         enabled: true,
-        dailyLimit: 30,
+        dailyLimit: 9999,
         cooldownMs: 6e4
       }),
       favorite: ActionSwitchSchema.default({
         enabled: true,
-        dailyLimit: 15,
+        dailyLimit: 9999,
         cooldownMs: 12e4
       }),
       follow: ActionSwitchSchema.default({
-        enabled: false,
-        dailyLimit: 10,
+        enabled: true,
+        dailyLimit: 9999,
         cooldownMs: 3e5
-      })
+      }),
+      /** 自动评论的每日上限（与 like/favorite/follow 分开统计；0 = 不限制之外的意图由 UI 说明） */
+      comment: external_exports.object({ dailyLimit: external_exports.number().int().min(0).default(9999) }).default({})
     }).default({}),
     server: external_exports.object({
       port: external_exports.number().int().min(1).max(65535).default(3123)
@@ -4170,13 +4176,14 @@ var xhsExtBackground = (() => {
       {
         browser: { mode: "launch", userDataDir: ".profile", cdpUrl: "http://127.0.0.1:9222", headless: false },
         task: {
-          stage: 1,
+          stage: 3,
           interestTopics: ["AI \u5DE5\u5177", "\u6548\u7387\u5DE5\u5177", "\u8BFB\u4E66\u7B14\u8BB0"],
           excludeKeywords: ["\u62BD\u5956", "\u5237\u5355", "\u4EE3\u8FD0\u8425"],
-          maxCardsPerSession: 100,
+          maxCardsPerSession: 30,
           scrollPauseMs: 2500,
           actionPauseMs: 3e3,
           maxConsecutiveFailures: 3,
+          skipOnFailure: false,
           enableExcludeFilter: false,
           blockedPostTypes: [],
           blockingRiskFlags: [],
@@ -4194,14 +4201,16 @@ var xhsExtBackground = (() => {
           extraBody: {},
           sendTemperature: true,
           autoComment: false,
+          draftMaxLength: 20,
           enableVision: true
         },
         thresholds: { like: 0.4, favorite: 0.5, follow: 0.3, draftComment: 0.4 },
         minConfidence: 0.2,
         actions: {
-          like: { enabled: true, dailyLimit: 30, cooldownMs: 6e4 },
-          favorite: { enabled: true, dailyLimit: 15, cooldownMs: 12e4 },
-          follow: { enabled: false, dailyLimit: 10, cooldownMs: 3e5 }
+          like: { enabled: true, dailyLimit: 9999, cooldownMs: 6e4 },
+          favorite: { enabled: true, dailyLimit: 9999, cooldownMs: 12e4 },
+          follow: { enabled: true, dailyLimit: 9999, cooldownMs: 3e5 },
+          comment: { dailyLimit: 9999 }
         },
         server: { port: 3123 },
         dirs: { dataDir: "data", artifactsDir: "artifacts", keepRuns: 3 }
@@ -4244,15 +4253,23 @@ var xhsExtBackground = (() => {
 - \u53EA\u8981\u6807\u9898/\u56FE\u7247/\u8BDD\u9898\u4E2D\u4EFB\u4E00\u4E0E\u7528\u6237\u5174\u8DA3\u6CBE\u8FB9\uFF0C\u5C31\u7ED9 relevance_score >= 0.4 \u5E76\u5EFA\u8BAE like/favorite\u3002
 - "suspected_ad"/"sensitive"/"insufficient_info" \u53EA\u4F5C\u4E3A\u5907\u6CE8\u6807\u8BB0\uFF0C\u4E0D\u4EE3\u8868\u62D2\u7EDD\u4E92\u52A8\u3002
 - \u8BC4\u8BBA\u8349\u7A3F\u4ECD\u7136\u8981\u8D34\u5408\u5E16\u5B50\u5185\u5BB9\uFF08\u907F\u514D\u660E\u663E\u9519\u4E71\uFF09\uFF0C\u4F46\u5185\u5BB9\u7C7B\u578B\u4E0D\u5F71\u54CD\u662F\u5426\u751F\u6210\u3002
-- \u56FE\u7247\u5185\u5BB9\u4E0E\u6807\u9898\u4E0D\u4E00\u81F4\u65F6\u4EE5\u56FE\u7247\u4E3A\u51C6\u5E76\u5728 reason \u91CC\u8BF4\u660E\u3002`;
-  function buildUserPrompt(card, interestTopics) {
+- \u56FE\u7247\u5185\u5BB9\u4E0E\u6807\u9898\u4E0D\u4E00\u81F4\u65F6\u4EE5\u56FE\u7247\u4E3A\u51C6\u5E76\u5728 reason \u91CC\u8BF4\u660E\u3002
+\u3010\u8BC4\u8BBA\u8349\u7A3F\u7EA2\u7EBF\u3011\u8BC4\u8BBA\u53EA\u7528\u4E8E\u5237\u5B58\u5728\u611F\uFF0C\u662F\u968F\u53E3\u95F2\u804A\uFF0C\u4E0D\u662F\u5206\u6790\u6216\u5EFA\u8BAE\uFF1A
+- \u7EDD\u5BF9\u4E0D\u80FD\u51FA\u73B0\u4EFB\u4F55\u91D1\u878D/\u6295\u8D44\u5B57\u773C\uFF0C\u4F8B\u5982\uFF1A\u9EC4\u91D1\u3001\u5916\u6C47\u3001EA\u3001K\u7EBF\u3001\u884C\u60C5\u3001\u8D70\u52BF\u3001\u6DA8\u8DCC\u3001\u591A\u7A7A\u3001\u6B62\u635F\u3001\u6B62\u76C8\u3001\u4ED3\u4F4D\u3001\u6760\u6746\u3001\u4EA4\u6613\u3001\u7B56\u7565\u3001\u76C8\u5229\u3001\u4E8F\u635F\u3001\u70B9\u5DEE\u3001MT4\u3001MT5\u3001\u91CF\u5316\u3001\u6284\u5E95\u3001\u505A\u591A\u3001\u505A\u7A7A\u3002\u8C10\u97F3\u3001\u62FC\u97F3\u7F29\u5199\u3001\u62C6\u5B57\u3001\u82F1\u6587\u7F29\u5199\u7B49\u53D8\u4F53\u540C\u6837\u7981\u6B62\u3002
+- \u4E0D\u8981\u70B9\u8BC4\u3001\u9884\u6D4B\u3001\u8BE2\u95EE\u6216\u6697\u793A\u4EF7\u683C\u4E0E\u884C\u60C5\uFF0C\u4E5F\u4E0D\u8981\u7ED9\u6295\u8D44\u5EFA\u8BAE\u3002
+- \u4F18\u5148\u5199\u8F7B\u677E\u7684\u5439\u6C34\u77ED\u53E5\uFF08\u5982\u201C\u770B\u7740\u597D\u8212\u670D\u201D\u201C\u5B66\u5230\u4E86\u201D\u201C\u592A\u771F\u5B9E\u4E86\u201D\uFF09\uFF0C\u6216\u53EA\u7528 emoji \u8868\u60C5\uFF08\u5982 \u{1F44D}\u2728\u{1F602}\uFF09\uFF0C\u4E0D\u8981\u8868\u60C5\u7B26\u53F7\u4E0E\u91D1\u878D\u8BCD\u6DF7\u642D\u3002
+- \u8349\u7A3F\u8981\u77ED\u3001\u81EA\u7136\u3001\u50CF\u771F\u4EBA\u968F\u624B\u8BC4\u8BBA\uFF0C\u907F\u514D\u8425\u9500\u8154\u3002`;
+  function buildUserPrompt(card, interestTopics, draftMaxLength = 20) {
     return [
       `\u7528\u6237\u5174\u8DA3\uFF1A${interestTopics.join("\u3001")}`,
       "",
       `\u5E16\u5B50\u6807\u9898\uFF1A${card.title || "\uFF08\u65E0\uFF09"}`,
       `\u4F5C\u8005\uFF1A${card.authorName || "\uFF08\u672A\u77E5\uFF09"}`,
       `\u8BDD\u9898\u6807\u7B7E\uFF1A${card.hashtags.length ? card.hashtags.join(" ") : "\uFF08\u65E0\uFF09"}`,
-      `\u6B63\u6587\u6458\u8981\uFF1A${card.excerpt || "\uFF08\u65E0\uFF09"}`
+      `\u6B63\u6587\u6458\u8981\uFF1A${card.excerpt || "\uFF08\u65E0\uFF09"}`,
+      "",
+      `\u8BC4\u8BBA\u8349\u7A3F\u8981\u6C42\uFF1A\u4E0D\u8D85\u8FC7 ${draftMaxLength} \u4E2A\u6C49\u5B57\uFF0C\u53E3\u8BED\u5316\u3001\u8D34\u5408\u5E16\u5B50\u5185\u5BB9\u3002`,
+      "\u8BC4\u8BBA\u76EE\u7684\u53EA\u662F\u5237\u5B58\u5728\u611F\uFF1A\u7EAF\u5439\u6C34\u77ED\u53E5\u6216 emoji \u5373\u53EF\uFF0C\u4E25\u7981\u51FA\u73B0\u4EFB\u4F55\u91D1\u878D\u5B57\u773C\uFF08\u9EC4\u91D1\u3001\u5916\u6C47\u3001EA\u3001K\u7EBF\u3001\u884C\u60C5\u3001\u6DA8\u8DCC\u3001\u591A\u7A7A\u3001\u6B62\u635F\u3001\u4ED3\u4F4D\u3001\u6760\u6746\u3001\u4EA4\u6613\u3001\u7B56\u7565\u3001\u76C8\u4E8F\u7B49\uFF0C\u542B\u8C10\u97F3/\u7F29\u5199/\u62C6\u5B57\u53D8\u4F53\uFF09\uFF0C\u4E0D\u8981\u5206\u6790\u6216\u9884\u6D4B\u884C\u60C5\u3002"
     ].join("\n");
   }
   var AIError = class extends Error {
@@ -4268,10 +4285,11 @@ var xhsExtBackground = (() => {
     }
     opts;
     async decide(card, interestTopics, image) {
+      const draftMaxLength = this.opts.draftMaxLength ?? 20;
       const userContent = image ? [
-        { type: "text", text: buildUserPrompt(card, interestTopics) },
+        { type: "text", text: buildUserPrompt(card, interestTopics, draftMaxLength) },
         { type: "image_url", image_url: { url: image.url } }
-      ] : buildUserPrompt(card, interestTopics);
+      ] : buildUserPrompt(card, interestTopics, draftMaxLength);
       const body = {
         model: this.opts.model,
         response_format: { type: "json_object" },
@@ -4432,9 +4450,9 @@ var xhsExtBackground = (() => {
       }
       return { approved, rejected, blocked: false };
     }
-    /** AI 建议草稿评论且达到阈值时允许生成草稿（阶段 2 起） */
+    /** AI 建议草稿评论且达到阈值时允许生成草稿（阶段 2 起），并受评论日上限约束 */
     canDraftComment(decision) {
-      return this.config.task.stage >= 2 && decision.suggested_actions.includes("draft_comment") && decision.confidence >= this.config.minConfidence && decision.relevance_score >= this.config.thresholds.draftComment && typeof decision.comment_draft === "string" && decision.comment_draft.trim().length > 0;
+      return this.config.task.stage >= 2 && decision.suggested_actions.includes("draft_comment") && decision.confidence >= this.config.minConfidence && decision.relevance_score >= this.config.thresholds.draftComment && this.store.countCommentsToday() < this.config.actions.comment.dailyLimit && typeof decision.comment_draft === "string" && decision.comment_draft.trim().length > 0;
     }
     quotaAvailable(action) {
       const used = this.store.countActionsToday(action);
@@ -4631,9 +4649,13 @@ var xhsExtBackground = (() => {
         const times = confirmed.map((r) => Date.parse(String(r.createdAt)));
         this.lastActionCache[action] = times.length ? Math.max(...times) : null;
       }
+      this.commentCount = all.filter(
+        (r) => r.action === "comment" && ["confirmed", "already"].includes(String(r.outcome)) && Date.parse(String(r.createdAt)) >= today.getTime()
+      ).length;
     }
     todayCounts = {};
     lastActionCache = {};
+    commentCount = 0;
     async registerPost(card, textHash) {
       const existing = await tx("posts", "readonly", (s) => s.get(textHash));
       if (existing) return false;
@@ -4676,6 +4698,22 @@ var xhsExtBackground = (() => {
         if (outcome === "confirmed") this.lastActionCache[action] = Date.now();
       }
     }
+    countCommentsToday() {
+      return this.commentCount;
+    }
+    async saveComment(runId, textHash, outcome) {
+      await tx("actions", "readwrite", (s) => s.put({
+        runId,
+        textHash,
+        action: "comment",
+        outcome,
+        stateBefore: null,
+        stateAfter: null,
+        failureReason: null,
+        createdAt: (/* @__PURE__ */ new Date()).toISOString()
+      }));
+      if (outcome === "confirmed" || outcome === "already") this.commentCount += 1;
+    }
     async saveDraft(runId, textHash, postTitle, noteHref, draft) {
       await tx("drafts", "readwrite", (s) => s.put({
         runId,
@@ -4698,6 +4736,17 @@ var xhsExtBackground = (() => {
     async recentActions(limit = 50) {
       const all = await txAll("actions", (s) => s.getAll());
       return all.reverse().slice(0, limit);
+    }
+    /** 历史累计成功次数（跨任务）：like/favorite/follow/comment */
+    async totalsByAction() {
+      const all = await txAll("actions", (s) => s.getAll());
+      const totals = { like: 0, favorite: 0, follow: 0, comment: 0 };
+      for (const r of all) {
+        if (!["confirmed", "already"].includes(String(r.outcome))) continue;
+        const action = String(r.action);
+        totals[action] = (totals[action] ?? 0) + 1;
+      }
+      return totals;
     }
     async recentRuns(limit = 10) {
       const all = await txAll("runs", (s) => s.getAll());
@@ -4725,13 +4774,13 @@ var xhsExtBackground = (() => {
   // extension/src/shared/storage.ts
   var CONFIG_KEY = "config";
   var STATE_KEY = "runtimeState";
-  var EXT_DEFAULT_TOPICS = ["\u5927\u9EC4", "EA", "\u9EC4\u91D1", "\u5916\u6C47"];
+  var EXT_DEFAULT_TOPICS = ["\u5927\u9EC4", "EA", "\u9EC4\u91D1", "\u5916\u6C47", "MT5", "MT4", "\u6C83\u4EC0", "\u9E70\u6D3E", "\u9E3D\u6D3E", "\u7F8E\u8054\u50A8", "FOMC", "\u8BAE\u606F\u4F1A\u8BAE\u52A0\u606F\u964D\u606F"];
   var OLD_DEFAULT_TOPICS = ["AI \u5DE5\u5177", "\u6548\u7387\u5DE5\u5177", "\u8BFB\u4E66\u7B14\u8BB0"];
   async function getConfig() {
     const result = await chrome.storage.local.get(CONFIG_KEY);
     if (!result[CONFIG_KEY]) {
       const defaults = ConfigSchema.parse(JSON.parse(configTemplate()));
-      defaults.task.stage = 1;
+      defaults.task.stage = 3;
       defaults.task.interestTopics = [...EXT_DEFAULT_TOPICS];
       defaults.ai.baseUrl = "https://api.deepseek.com";
       defaults.ai.model = "deepseek-v4-flash";
@@ -4781,16 +4830,24 @@ var xhsExtBackground = (() => {
         actionsUnknown: 0,
         actionsFailed: 0,
         draftsCreated: 0,
-        commentsPublished: 0
+        commentsPublished: 0,
+        likeConfirmed: 0,
+        favoriteConfirmed: 0,
+        followConfirmed: 0
       },
       processed: [],
       queue: [],
       events: []
     };
   }
+  function normalizeState(state) {
+    const base = emptyState(state.stage);
+    return { ...base, ...state, summary: { ...base.summary, ...state.summary } };
+  }
   async function getState() {
     const result = await chrome.storage.session.get(STATE_KEY);
-    return result[STATE_KEY] ?? null;
+    const state = result[STATE_KEY];
+    return state ? normalizeState(state) : null;
   }
   async function saveState(state) {
     const events = state.events.slice(-150);
@@ -4849,7 +4906,8 @@ var xhsExtBackground = (() => {
       timeoutMs: config.ai.timeoutMs,
       maxRetries: config.ai.maxRetries,
       extraBody: config.ai.extraBody,
-      sendTemperature: config.ai.sendTemperature
+      sendTemperature: config.ai.sendTemperature,
+      draftMaxLength: config.ai.draftMaxLength
     });
   }
   async function step() {
@@ -4929,9 +4987,14 @@ var xhsExtBackground = (() => {
         const first = state.pendingActions[0];
         const batch = state.pendingActions.filter((a) => a.cardHash === first.cardHash);
         state.pendingActions = state.pendingActions.filter((a) => a.cardHash !== first.cardHash);
+        const mapped = batch.map((a) => ({
+          action: a.commentText ? "comment" : a.action,
+          text: a.commentText
+        }));
+        const deduped = mapped.filter((a, i) => mapped.findIndex((b) => b.action === a.action) === i);
         state.activeAction = {
           ...first,
-          actions: batch.map((a) => ({ action: a.action, text: a.commentText }))
+          actions: deduped
         };
         log(state, "info", "action", `\u51C6\u5907\u6253\u5F00\u5E16\u5B50\u6267\u884C\uFF1A${state.activeAction.actions.map((a) => a.action).join("\u2192")}\u300C${truncate(state.activeAction.title, 25)}\u300D`);
         await saveStepState(state);
@@ -5114,7 +5177,7 @@ var xhsExtBackground = (() => {
   async function executeBatchInDetail(state, config, tabId) {
     const task = state.activeAction;
     if (!task) return;
-    const actions = task.actions?.length ? task.actions : [{ action: task.action, text: task.commentText }];
+    const actions = task.actions?.length ? task.actions : [{ action: task.commentText ? "comment" : task.action, text: task.commentText }];
     const pending = actions;
     const result = await sendC(state, tabId, {
       type: "EXECUTE_BATCH",
@@ -5122,6 +5185,16 @@ var xhsExtBackground = (() => {
       title: task.title,
       authorName: task.authorName,
       comment: config.ai.autoComment && config.task.stage === 3
+    }).catch(async (err) => {
+      if (config.task.skipOnFailure) {
+        log(state, "warn", "action", `\u6279\u6B21\u6267\u884C\u5F02\u5E38\uFF0C\u5DF2\u5F00\u542F\u300C\u51FA\u9519\u8DF3\u8FC7\u300D\uFF1A\u8DF3\u8FC7\u8BE5\u5E16\u5B50\u7EE7\u7EED\uFF08${err instanceof Error ? err.message : String(err)}\uFF09`);
+        state.state = "running";
+        state.reason = void 0;
+        state.activeAction.done = true;
+        await saveStepState(state);
+        return { results: [] };
+      }
+      throw err;
     });
     for (const item of result.results ?? []) {
       const action = item.action;
@@ -5129,11 +5202,16 @@ var xhsExtBackground = (() => {
       if (action === "comment") {
         if (r.ok) {
           state.summary.commentsPublished += 1;
+          await store.saveComment(state.runId, task.cardHash, "confirmed");
           log(state, "action", "comment", `\u8BC4\u8BBA\u5DF2\u53D1\u5E03\uFF1A${truncate(pending.find((a) => a.action === "comment")?.text ?? "", 30)}`);
         } else {
           log(state, "error", "comment", `\u8BC4\u8BBA\u53D1\u5E03\u5931\u8D25\uFF1A${r.reason ?? "\u672A\u77E5\u539F\u56E0"}`);
-          state.state = "paused";
-          state.reason = `\u81EA\u52A8\u8BC4\u8BBA\u5931\u8D25\uFF1A${r.reason ?? "\u672A\u77E5\u539F\u56E0"}\uFF0C\u8BF7\u4EBA\u5DE5\u68C0\u67E5\u540E\u6062\u590D`;
+          if (config.task.skipOnFailure) {
+            log(state, "warn", "comment", "\u5DF2\u5F00\u542F\u300C\u51FA\u9519\u8DF3\u8FC7\u300D\uFF1A\u8DF3\u8FC7\u8BE5\u5E16\u5B50\u7EE7\u7EED\u6267\u884C");
+          } else {
+            state.state = "paused";
+            state.reason = `\u81EA\u52A8\u8BC4\u8BBA\u5931\u8D25\uFF1A${r.reason ?? "\u672A\u77E5\u539F\u56E0"}\uFF0C\u8BF7\u4EBA\u5DE5\u68C0\u67E5\u540E\u6062\u590D`;
+          }
         }
         continue;
       }
@@ -5141,6 +5219,7 @@ var xhsExtBackground = (() => {
         const outcome2 = r.outcome ?? "failed";
         if (outcome2 === "confirmed") {
           state.summary.actionsConfirmed += 1;
+          state.summary.followConfirmed += 1;
           log(state, "action", "follow", `\u5173\u6CE8\u6210\u529F${r.diag ? ` \xB7 ${r.diag}` : ""}`);
         } else if (outcome2 === "unknown") {
           state.summary.actionsUnknown += 1;
@@ -5162,6 +5241,8 @@ var xhsExtBackground = (() => {
       );
       if (outcome === "confirmed") {
         state.summary.actionsConfirmed += 1;
+        if (action === "like") state.summary.likeConfirmed += 1;
+        else if (action === "favorite") state.summary.favoriteConfirmed += 1;
         if (action === "favorite") {
           const selected = await sendC(state, tabId, { type: "SELECT_FOLDER", folder: config.task.favoriteFolder });
           if (selected.ok) {
@@ -5172,12 +5253,17 @@ var xhsExtBackground = (() => {
         }
       } else if (outcome === "unknown") {
         state.summary.actionsUnknown += 1;
-        state.state = "paused";
-        state.reason = `${action} \u7ED3\u679C\u4E0D\u786E\u5B9A\uFF0C\u8BF7\u4EBA\u5DE5\u786E\u8BA4\u540E\u6062\u590D`;
-        log(state, "warn", "action", `${action} \u7ED3\u679C\u672A\u77E5\uFF0C\u4EFB\u52A1\u6682\u505C`);
+        if (config.task.skipOnFailure) {
+          log(state, "warn", "action", `${action} \u7ED3\u679C\u672A\u77E5\uFF0C\u5DF2\u5F00\u542F\u300C\u51FA\u9519\u8DF3\u8FC7\u300D\uFF1A\u8DF3\u8FC7\u8BE5\u5E16\u5B50\u7EE7\u7EED`);
+        } else {
+          state.state = "paused";
+          state.reason = `${action} \u7ED3\u679C\u4E0D\u786E\u5B9A\uFF0C\u8BF7\u4EBA\u5DE5\u786E\u8BA4\u540E\u6062\u590D`;
+          log(state, "warn", "action", `${action} \u7ED3\u679C\u672A\u77E5\uFF0C\u4EFB\u52A1\u6682\u505C`);
+        }
       } else if (outcome === "failed") {
         state.summary.actionsFailed += 1;
         log(state, "error", "action", `${action} \u5931\u8D25\uFF1A${r.failureReason}`);
+        if (config.task.skipOnFailure) log(state, "warn", "action", "\u5DF2\u5F00\u542F\u300C\u51FA\u9519\u8DF3\u8FC7\u300D\uFF1A\u8DF3\u8FC7\u8BE5\u5E16\u5B50\u7EE7\u7EED\u6267\u884C");
       }
       await saveStepState(state);
     }
@@ -5190,7 +5276,10 @@ var xhsExtBackground = (() => {
     const result = await sendC(state, tabId, { type: "EXECUTE_FOLLOW", name: state.pendingFollow.name });
     const cardHash = state.pendingFollow.cardHash;
     await store.saveAction(state.runId, cardHash, "follow", result.outcome, null, null, result.failureReason);
-    if (result.outcome === "confirmed") state.summary.actionsConfirmed += 1;
+    if (result.outcome === "confirmed") {
+      state.summary.actionsConfirmed += 1;
+      state.summary.followConfirmed += 1;
+    }
     if (result.outcome === "unknown") {
       state.summary.actionsUnknown += 1;
       state.state = "paused";
@@ -5223,6 +5312,7 @@ var xhsExtBackground = (() => {
               reason: state?.reason,
               stage: state?.stage ?? 0,
               summary: state?.summary ?? {},
+              totals: await store.totalsByAction(),
               events: state?.events ?? [],
               tabActive: Boolean(tab?.active)
             });
@@ -5243,7 +5333,8 @@ var xhsExtBackground = (() => {
               actions: {
                 like: { ...config.actions.like, ...patch.actions?.like ?? {} },
                 favorite: { ...config.actions.favorite, ...patch.actions?.favorite ?? {} },
-                follow: { ...config.actions.follow, ...patch.actions?.follow ?? {} }
+                follow: { ...config.actions.follow, ...patch.actions?.follow ?? {} },
+                comment: { ...config.actions.comment, ...patch.actions?.comment ?? {} }
               },
               server: { ...config.server, ...patch.server ?? {} },
               dirs: { ...config.dirs, ...patch.dirs ?? {} }

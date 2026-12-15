@@ -10,30 +10,30 @@ function fullConfig(maxCards = 100) {
     browser: { mode: 'launch', userDataDir: '.profile', cdpUrl: 'http://127.0.0.1:9222', headless: false },
     task: {
       stage: 1, interestTopics: ['大黄', 'EA', '黄金', '外汇'], excludeKeywords: [],
-      maxCardsPerSession: maxCards, scrollPauseMs: 2500, actionPauseMs: 3000,
-      maxConsecutiveFailures: 3, enableExcludeFilter: false, blockedPostTypes: [],
+      maxCardsPerSession: 30, scrollPauseMs: 2500, actionPauseMs: 3000,
+      maxConsecutiveFailures: 3, skipOnFailure: false, enableExcludeFilter: false, blockedPostTypes: [],
       blockingRiskFlags: [], favoriteFolder: '默认收藏夹', maxEmptyScrolls: 4,
     },
     ai: {
       baseUrl: 'https://api.deepseek.com', model: 'deepseek-v4-flash', apiKey: '',
       apiKeyEnv: 'DEEPSEEK_API_KEY', timeoutMs: 30000, maxRetries: 2,
-      sendTemperature: false, extraBody: {}, enableVision: false, autoComment: false,
+      sendTemperature: false, extraBody: {}, enableVision: false, autoComment: false, draftMaxLength: 20,
     },
     thresholds: {
-      minRelevance: 0.4, likeRelevance: 0.4, favoriteRelevance: 0.5,
-      followRelevance: 0.7, minConfidence: 0.6,
+      like: 0.4, favorite: 0.5, follow: 0.3, draftComment: 0.4,
     },
     actions: {
-      like: { enabled: true, dailyLimit: 30, cooldownMs: 60000 },
-      favorite: { enabled: true, dailyLimit: 20, cooldownMs: 60000 },
-      follow: { enabled: false, dailyLimit: 10, cooldownMs: 120000 },
+      like: { enabled: true, dailyLimit: 9999, cooldownMs: 60000 },
+      favorite: { enabled: true, dailyLimit: 9999, cooldownMs: 60000 },
+      follow: { enabled: false, dailyLimit: 9999, cooldownMs: 120000 },
+      comment: { dailyLimit: 9999 },
     },
     server: { port: 8787 },
     dirs: { artifacts: 'artifacts', database: 'data/xhs.db' },
   };
 }
 
-async function loadPanel(page) {
+async function loadPanel(page, { openSettings = true } = {}) {
   await page.addInitScript(() => {
     window.__sent = [];
     window.__config = null;
@@ -49,10 +49,12 @@ async function loadPanel(page) {
               browser: { ...window.__config.browser, ...(patch.browser ?? {}) },
               task: { ...window.__config.task, ...(patch.task ?? {}) },
               ai: { ...window.__config.ai, ...(patch.ai ?? {}) },
+              thresholds: { ...window.__config.thresholds, ...(patch.thresholds ?? {}) },
               actions: {
                 like: { ...window.__config.actions.like, ...(patch.actions?.like ?? {}) },
                 favorite: { ...window.__config.actions.favorite, ...(patch.actions?.favorite ?? {}) },
                 follow: { ...window.__config.actions.follow, ...(patch.actions?.follow ?? {}) },
+                comment: { ...window.__config.actions.comment, ...(patch.actions?.comment ?? {}) },
               },
             };
             return { ok: true, config: window.__config };
@@ -67,7 +69,9 @@ async function loadPanel(page) {
   await page.goto(panelUrl);
   await page.evaluate((cfg) => { window.__config = cfg; }, fullConfig());
   await page.addScriptTag({ path: panelBundle });
-  await page.waitForFunction(() => (document.getElementById('maxCards') as HTMLInputElement)?.value === '100');
+  await page.waitForFunction(() => (document.getElementById('maxCards') as HTMLInputElement)?.value === '30');
+  // 配置项现在位于隐藏的设置抽屉中，交互前需先打开（抽屉开合用例除外）
+  if (openSettings) await page.locator('#openSettings').click();
   await page.evaluate(() => { window.__sent = []; });
 }
 
@@ -104,4 +108,70 @@ test('卡片间隔可配置并自动保存', async ({ page }) => {
   await page.locator('#actionPauseMs').dispatchEvent('change');
 
   await page.waitForFunction(() => window.__sent.some((m) => m.type === 'SET_CONFIG' && m.config.task.actionPauseMs === 5000));
+});
+
+test('出错跳过开关默认关闭，可开启并自动保存', async ({ page }) => {
+  await loadPanel(page);
+  await page.waitForFunction(() => document.getElementById('skipOnFailure') !== null);
+
+  // 默认关闭：配置里 skipOnFailure 缺省为 false
+  expect(await page.locator('#skipOnFailure').isChecked()).toBe(false);
+
+  await page.locator('#skipOnFailure').check();
+  await page.waitForFunction(() => window.__sent.some((m) => m.type === 'SET_CONFIG' && m.config.task.skipOnFailure === true));
+});
+
+test('每日上限与相关性阈值可配置并自动保存', async ({ page }) => {
+  await loadPanel(page);
+  await page.waitForFunction(() => (document.getElementById('likeLimit') as HTMLInputElement)?.value === '9999');
+
+  await page.locator('#likeLimit').fill('12');
+  await page.locator('#likeLimit').dispatchEvent('change');
+  await page.locator('#commentLimit').fill('5');
+  await page.locator('#commentLimit').dispatchEvent('change');
+  await page.locator('#thresholdFollow').fill('0.15');
+  await page.locator('#thresholdFollow').dispatchEvent('change');
+  await page.locator('#thresholdDraftComment').fill('0.6');
+  await page.locator('#thresholdDraftComment').dispatchEvent('change');
+
+  await page.waitForFunction(() => {
+    const saves = window.__sent.filter((m) => m.type === 'SET_CONFIG');
+    return saves.some((m) => m.config.actions?.like?.dailyLimit === 12)
+      && saves.some((m) => m.config.actions?.comment?.dailyLimit === 5)
+      && saves.some((m) => m.config.thresholds?.follow === 0.15)
+      && saves.some((m) => m.config.thresholds?.draftComment === 0.6);
+  });
+});
+
+test('评论草稿默认折叠，草稿最大字数可配置并保存', async ({ page }) => {
+  await loadPanel(page);
+  await page.waitForFunction(() => (document.getElementById('draftMaxLength') as HTMLInputElement)?.value === '20');
+
+  const details = page.locator('#draftsCard');
+  expect(await details.evaluate((el) => (el as HTMLDetailsElement).open)).toBe(false);
+
+  await page.locator('#draftMaxLength').fill('30');
+  await page.locator('#draftMaxLength').dispatchEvent('change');
+  await page.waitForFunction(() => window.__sent.some((m) => m.type === 'SET_CONFIG' && m.config.ai?.draftMaxLength === 30));
+});
+
+test('齿轮打开设置抽屉，Esc 关闭', async ({ page }) => {
+  await loadPanel(page, { openSettings: false });
+  const overlay = page.locator('#settingsOverlay');
+  await expect(overlay).toBeHidden();
+
+  await page.locator('#openSettings').click();
+  await expect(overlay).toBeVisible();
+
+  await page.keyboard.press('Escape');
+  await expect(overlay).toBeHidden();
+});
+
+test('实时日志位于任务控制下方、本次运行上方', async ({ page }) => {
+  await loadPanel(page);
+  const order = await page.evaluate(() => {
+    const cards = Array.from(document.querySelectorAll('.wrap > .card'));
+    return cards.map((c) => c.querySelector('h2')?.textContent?.trim() ?? '');
+  });
+  expect(order.slice(0, 4)).toEqual(['任务控制', '实时日志', '本次运行', '历史累计']);
 });

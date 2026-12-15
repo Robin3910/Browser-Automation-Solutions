@@ -24,10 +24,15 @@ test.beforeEach(() => {
   for (const k of Object.keys(sessionStore)) delete sessionStore[k];
 });
 
-test('首次安装使用默认兴趣主题：大黄/EA/黄金/外汇', async () => {
+test('首次安装使用默认兴趣主题（EXT_DEFAULT_TOPICS）', async () => {
   const config = await getConfig();
-  expect(config.task.interestTopics).toEqual(['大黄', 'EA', '黄金', '外汇']);
-  expect(config.task.stage).toBe(1);
+  expect(config.task.interestTopics).toEqual(EXT_DEFAULT_TOPICS);
+  expect(config.task.stage).toBe(3);
+  expect(config.task.maxCardsPerSession).toBe(30);
+  expect(config.actions.like.dailyLimit).toBe(9999);
+  expect(config.actions.favorite.dailyLimit).toBe(9999);
+  expect(config.actions.follow.dailyLimit).toBe(9999);
+  expect(config.actions.comment.dailyLimit).toBe(9999);
   expect(config.ai.baseUrl).toBe('https://api.deepseek.com');
   expect(config.ai.extraBody).toEqual({ thinking: { type: 'disabled' } });
 });
@@ -70,4 +75,17 @@ test('运行状态持久化到 storage.session', async () => {
   const loaded = await getState();
   expect(loaded?.state).toBe('running');
   expect(loaded?.summary.cardsScanned).toBe(3);
+});
+
+test('旧版运行状态缺少新增计数时补零，不显示 undefined', async () => {
+  const state = emptyState(1);
+  const legacy = { ...state, summary: { ...state.summary } } as Record<string, unknown>;
+  delete (legacy.summary as Record<string, unknown>).likeConfirmed;
+  delete (legacy.summary as Record<string, unknown>).followConfirmed;
+  await saveState(legacy as never);
+
+  const loaded = await getState();
+  expect(loaded?.summary.likeConfirmed).toBe(0);
+  expect(loaded?.summary.followConfirmed).toBe(0);
+  expect(loaded?.summary.favoriteConfirmed).toBe(0);
 });
