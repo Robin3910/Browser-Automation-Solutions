@@ -499,8 +499,8 @@ export async function executeBatch(
   const results: Array<{ action: string; result: ActionResponse | { ok: boolean; reason?: string } }> = [];
   const order = ['like', 'favorite', 'follow', 'comment'] as const;
   const sorted = [...actions].sort((a, b) => order.indexOf(a.action) - order.indexOf(b.action));
-  /** 动作之间的随机间隔：避免机械式连续点击 */
-  const jitter = () => new Promise((r) => setTimeout(r, 700 + Math.random() * 600));
+  /** 动作之间的随机间隔（2–4s）：避免机械式连续点击 */
+  const jitter = () => new Promise((r) => setTimeout(r, 2000 + Math.random() * 2000));
   for (let i = 0; i < sorted.length; i++) {
     const item = sorted[i]!;
     if (i > 0) await jitter();

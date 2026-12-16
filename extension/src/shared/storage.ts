@@ -8,7 +8,7 @@ import type { RunState, AppEvent, FeedCard, ActionType } from '../../../src/type
 const CONFIG_KEY = 'config';
 const STATE_KEY = 'runtimeState';
 
-export const EXT_DEFAULT_TOPICS = ['大黄', 'EA', '黄金', '外汇','MT5','MT4','沃什','鹰派','鸽派','美联储','FOMC','议息会议加息降息'];
+export const EXT_DEFAULT_TOPICS = ['大黄', 'EA', '黄金', '外汇','MT5','MT4','沃什','鹰派','鸽派','美联储','FOMC','议息会议加息降息','外汇IB'];
 
 const OLD_DEFAULT_TOPICS = ['AI 工具', '效率工具', '读书笔记'];
 

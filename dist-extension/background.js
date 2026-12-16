@@ -4882,9 +4882,22 @@ var xhsExtBackground = (() => {
       new Promise((_, reject) => setTimeout(() => reject(new Error(message)), ms))
     ]);
   }
+  var FAST_TIMEOUT_MS = 8e3;
+  var SLOW_TIMEOUT_MS = 6e4;
+  var SLOW_MSG_TYPES = /* @__PURE__ */ new Set([
+    "EXECUTE_BATCH",
+    "EXECUTE_ACTION",
+    "EXECUTE_FOLLOW",
+    "SELECT_FOLDER",
+    "PUBLISH_COMMENT"
+  ]);
+  function timeoutFor(msg) {
+    return SLOW_MSG_TYPES.has(msg.type) ? SLOW_TIMEOUT_MS : FAST_TIMEOUT_MS;
+  }
   async function sendC(state, tabId, msg) {
+    const timeoutMs = timeoutFor(msg);
     try {
-      return await withTimeout(send(tabId, msg), 8e3, "content script \u54CD\u5E94\u8D85\u65F6");
+      return await withTimeout(send(tabId, msg), timeoutMs, `content script \u54CD\u5E94\u8D85\u65F6\uFF08${Math.round(timeoutMs / 1e3)}s\uFF09`);
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
       const hint = reason.includes("Receiving end does not exist") || reason.includes("Could not establish connection") ? "\u672A\u68C0\u6D4B\u5230\u5185\u5BB9\u811A\u672C\uFF0C\u8BF7\u5237\u65B0\u5C0F\u7EA2\u4E66\u6807\u7B7E\u9875\u540E\u91CD\u8BD5" : reason;

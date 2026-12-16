@@ -451,7 +451,7 @@
     const results = [];
     const order = ["like", "favorite", "follow", "comment"];
     const sorted = [...actions].sort((a, b) => order.indexOf(a.action) - order.indexOf(b.action));
-    const jitter = () => new Promise((r) => setTimeout(r, 700 + Math.random() * 600));
+    const jitter = () => new Promise((r) => setTimeout(r, 2e3 + Math.random() * 2e3));
     for (let i = 0; i < sorted.length; i++) {
       const item = sorted[i];
       if (i > 0) await jitter();

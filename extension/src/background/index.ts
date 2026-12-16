@@ -54,10 +54,27 @@ function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promi
   ]);
 }
 
+/** 快速探测类消息的超时：页面状态、采集、滚动等应在数秒内返回 */
+const FAST_TIMEOUT_MS = 8000;
+/**
+ * 动作执行类消息的超时：content script 内会真实点击并轮询确认状态，
+ * 一批 like→favorite→follow→comment 串行执行（含 2-4s 动作间隔、每步最长 5s 确认）
+ * 很容易超过 8s，因此单独放宽，避免把仍在执行的动作误判为通信失败。
+ */
+const SLOW_TIMEOUT_MS = 60_000;
+const SLOW_MSG_TYPES = new Set<ExtMessage['type']>([
+  'EXECUTE_BATCH', 'EXECUTE_ACTION', 'EXECUTE_FOLLOW', 'SELECT_FOLDER', 'PUBLISH_COMMENT',
+]);
+
+function timeoutFor(msg: ExtMessage): number {
+  return SLOW_MSG_TYPES.has(msg.type) ? SLOW_TIMEOUT_MS : FAST_TIMEOUT_MS;
+}
+
 /** 带超时与明确诊断的 content script 消息发送；失败不会静默 */
 async function sendC<T = unknown>(state: PersistedState, tabId: number, msg: ExtMessage): Promise<T> {
+  const timeoutMs = timeoutFor(msg);
   try {
-    return await withTimeout(send<T>(tabId, msg), 8000, 'content script 响应超时');
+    return await withTimeout(send<T>(tabId, msg), timeoutMs, `content script 响应超时（${Math.round(timeoutMs / 1000)}s）`);
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
     const hint = reason.includes('Receiving end does not exist') || reason.includes('Could not establish connection')
