@@ -44,9 +44,18 @@ export async function getConfig(): Promise<AppConfig> {
     config.minConfidence = 0.2;
     migrated = true;
   }
-  // 迁移：旧版 follow 阈值 0.85 降到 0.3；用户自定义的其他阈值保留
+  // 迁移：旧版 follow 阈值 0.85 降到当前默认 0.5；用户自定义的其他阈值保留
   if (config.thresholds.follow === 0.85) {
-    config.thresholds.follow = 0.3;
+    config.thresholds.follow = 0.5;
+    migrated = true;
+  }
+  // 迁移：阈值仍是旧版默认组合时整体换成新默认（0.5/0.7/0.5/0.5），用户自定义的值不覆盖
+  const OLD_DEFAULT_THRESHOLDS = { like: 0.4, favorite: 0.5, follow: 0.3, draftComment: 0.4 };
+  if (config.thresholds.like === OLD_DEFAULT_THRESHOLDS.like
+    && config.thresholds.favorite === OLD_DEFAULT_THRESHOLDS.favorite
+    && config.thresholds.follow === OLD_DEFAULT_THRESHOLDS.follow
+    && config.thresholds.draftComment === OLD_DEFAULT_THRESHOLDS.draftComment) {
+    config.thresholds = { like: 0.5, favorite: 0.7, follow: 0.5, draftComment: 0.5 };
     migrated = true;
   }
   // 迁移：把旧版默认主题（用户未改过）替换为新默认，但不覆盖用户自定义的主题

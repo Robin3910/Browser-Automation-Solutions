@@ -81,10 +81,10 @@ export const ConfigSchema = z.object({
     .default({}),
   thresholds: z
     .object({
-      like: z.number().min(0).max(1).default(0.4),
-      favorite: z.number().min(0).max(1).default(0.5),
-      follow: z.number().min(0).max(1).default(0.3),
-      draftComment: z.number().min(0).max(1).default(0.4),
+      like: z.number().min(0).max(1).default(0.5),
+      favorite: z.number().min(0).max(1).default(0.7),
+      follow: z.number().min(0).max(1).default(0.5),
+      draftComment: z.number().min(0).max(1).default(0.5),
     })
     .default({}),
   minConfidence: z.number().min(0).max(1).default(0.2),
@@ -166,7 +166,7 @@ export function configTemplate(): string {
         draftMaxLength: 20,
         enableVision: true,
       },
-      thresholds: { like: 0.4, favorite: 0.5, follow: 0.3, draftComment: 0.4 },
+      thresholds: { like: 0.5, favorite: 0.7, follow: 0.5, draftComment: 0.5 },
       minConfidence: 0.2,
       actions: {
         like: { enabled: true, dailyLimit: 9999, cooldownMs: 60000 },

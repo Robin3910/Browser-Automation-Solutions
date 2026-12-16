@@ -81,8 +81,8 @@ test.describe('策略引擎', () => {
   test('相关性未达动作阈值时逐项拒绝', () => {
     const store = makeStore();
     const engine = new PolicyEngine(makeConfig((c) => { c.actions.follow.enabled = false; }), store);
-    const verdict = engine.evaluate(decision({ relevance_score: 0.45 }));
-    expect(verdict.approved).toEqual(['like']); // like 阈值 0.4，favorite 阈值 0.5
+    const verdict = engine.evaluate(decision({ relevance_score: 0.55 }));
+    expect(verdict.approved).toEqual(['like']); // like 阈值 0.5，follow 被关闭，favorite 阈值 0.7 未达
     expect(verdict.rejected.find((r) => r.action === 'favorite')?.reason).toContain('阈值');
     store.close();
   });
@@ -168,7 +168,7 @@ test.describe('策略引擎', () => {
     const store = makeStore();
     const config = makeConfig((c) => (c.task.stage = 2));
     const engine = new PolicyEngine(config, store);
-    expect(engine.canDraftComment(decision({ relevance_score: 0.3 }))).toBe(false);
+    expect(engine.canDraftComment(decision({ relevance_score: 0.45 }))).toBe(false);
     expect(engine.canDraftComment(decision({ comment_draft: null }))).toBe(false);
     expect(engine.canDraftComment(decision())).toBe(true);
     store.close();

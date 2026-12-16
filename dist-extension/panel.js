@@ -4115,10 +4115,10 @@
       enableVision: external_exports.boolean().default(true)
     }).default({}),
     thresholds: external_exports.object({
-      like: external_exports.number().min(0).max(1).default(0.4),
-      favorite: external_exports.number().min(0).max(1).default(0.5),
-      follow: external_exports.number().min(0).max(1).default(0.3),
-      draftComment: external_exports.number().min(0).max(1).default(0.4)
+      like: external_exports.number().min(0).max(1).default(0.5),
+      favorite: external_exports.number().min(0).max(1).default(0.7),
+      follow: external_exports.number().min(0).max(1).default(0.5),
+      draftComment: external_exports.number().min(0).max(1).default(0.5)
     }).default({}),
     minConfidence: external_exports.number().min(0).max(1).default(0.2),
     actions: external_exports.object({
@@ -4155,7 +4155,7 @@
   });
 
   // extension/src/shared/storage.ts
-  var EXT_DEFAULT_TOPICS = ["\u5927\u9EC4", "EA", "\u9EC4\u91D1", "\u5916\u6C47", "MT5", "MT4", "\u6C83\u4EC0", "\u9E70\u6D3E", "\u9E3D\u6D3E", "\u7F8E\u8054\u50A8", "FOMC", "\u8BAE\u606F\u4F1A\u8BAE\u52A0\u606F\u964D\u606F"];
+  var EXT_DEFAULT_TOPICS = ["\u5927\u9EC4", "EA", "\u9EC4\u91D1", "\u5916\u6C47", "MT5", "MT4", "\u6C83\u4EC0", "\u9E70\u6D3E", "\u9E3D\u6D3E", "\u7F8E\u8054\u50A8", "FOMC", "\u8BAE\u606F\u4F1A\u8BAE\u52A0\u606F\u964D\u606F", "\u5916\u6C47IB"];
 
   // extension/src/panel/index.ts
   var $ = (id) => document.getElementById(id);
@@ -4354,10 +4354,10 @@
         },
         ai: { model: input("model").value.trim() || "deepseek-v4-flash", apiKey: input("apiKey").value.trim(), autoComment: input("autoComment").checked, enableVision: input("enableVision").checked, draftMaxLength: clampLength(input("draftMaxLength").value, 20) },
         thresholds: {
-          like: clamp01(input("thresholdLike").value, 0.4),
-          favorite: clamp01(input("thresholdFavorite").value, 0.5),
-          follow: clamp01(input("thresholdFollow").value, 0.3),
-          draftComment: clamp01(input("thresholdDraftComment").value, 0.4)
+          like: clamp01(input("thresholdLike").value, 0.5),
+          favorite: clamp01(input("thresholdFavorite").value, 0.7),
+          follow: clamp01(input("thresholdFollow").value, 0.5),
+          draftComment: clamp01(input("thresholdDraftComment").value, 0.5)
         },
         actions: {
           like: { enabled: input("enableLike").checked, dailyLimit: clampLimit(input("likeLimit").value, 30) },

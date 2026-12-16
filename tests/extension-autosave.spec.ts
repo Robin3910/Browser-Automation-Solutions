@@ -20,7 +20,7 @@ function fullConfig(maxCards = 100) {
       sendTemperature: false, extraBody: {}, enableVision: false, autoComment: false, draftMaxLength: 20,
     },
     thresholds: {
-      like: 0.4, favorite: 0.5, follow: 0.3, draftComment: 0.4,
+      like: 0.5, favorite: 0.7, follow: 0.5, draftComment: 0.5,
     },
     actions: {
       like: { enabled: true, dailyLimit: 9999, cooldownMs: 60000 },

@@ -191,10 +191,10 @@ async function saveConfig(): Promise<void> {
       },
       ai: { model: input('model').value.trim() || 'deepseek-v4-flash', apiKey: input('apiKey').value.trim(), autoComment: (input('autoComment') as HTMLInputElement).checked, enableVision: (input('enableVision') as HTMLInputElement).checked, draftMaxLength: clampLength(input('draftMaxLength').value, 20) },
       thresholds: {
-        like: clamp01(input('thresholdLike').value, 0.4),
-        favorite: clamp01(input('thresholdFavorite').value, 0.5),
-        follow: clamp01(input('thresholdFollow').value, 0.3),
-        draftComment: clamp01(input('thresholdDraftComment').value, 0.4),
+        like: clamp01(input('thresholdLike').value, 0.5),
+        favorite: clamp01(input('thresholdFavorite').value, 0.7),
+        follow: clamp01(input('thresholdFollow').value, 0.5),
+        draftComment: clamp01(input('thresholdDraftComment').value, 0.5),
       },
       actions: {
         like: { enabled: (input('enableLike') as HTMLInputElement).checked, dailyLimit: clampLimit(input('likeLimit').value, 30) },

@@ -4133,10 +4133,10 @@ var xhsExtBackground = (() => {
       enableVision: external_exports.boolean().default(true)
     }).default({}),
     thresholds: external_exports.object({
-      like: external_exports.number().min(0).max(1).default(0.4),
-      favorite: external_exports.number().min(0).max(1).default(0.5),
-      follow: external_exports.number().min(0).max(1).default(0.3),
-      draftComment: external_exports.number().min(0).max(1).default(0.4)
+      like: external_exports.number().min(0).max(1).default(0.5),
+      favorite: external_exports.number().min(0).max(1).default(0.7),
+      follow: external_exports.number().min(0).max(1).default(0.5),
+      draftComment: external_exports.number().min(0).max(1).default(0.5)
     }).default({}),
     minConfidence: external_exports.number().min(0).max(1).default(0.2),
     actions: external_exports.object({
@@ -4204,7 +4204,7 @@ var xhsExtBackground = (() => {
           draftMaxLength: 20,
           enableVision: true
         },
-        thresholds: { like: 0.4, favorite: 0.5, follow: 0.3, draftComment: 0.4 },
+        thresholds: { like: 0.5, favorite: 0.7, follow: 0.5, draftComment: 0.5 },
         minConfidence: 0.2,
         actions: {
           like: { enabled: true, dailyLimit: 9999, cooldownMs: 6e4 },
@@ -4774,7 +4774,7 @@ var xhsExtBackground = (() => {
   // extension/src/shared/storage.ts
   var CONFIG_KEY = "config";
   var STATE_KEY = "runtimeState";
-  var EXT_DEFAULT_TOPICS = ["\u5927\u9EC4", "EA", "\u9EC4\u91D1", "\u5916\u6C47", "MT5", "MT4", "\u6C83\u4EC0", "\u9E70\u6D3E", "\u9E3D\u6D3E", "\u7F8E\u8054\u50A8", "FOMC", "\u8BAE\u606F\u4F1A\u8BAE\u52A0\u606F\u964D\u606F"];
+  var EXT_DEFAULT_TOPICS = ["\u5927\u9EC4", "EA", "\u9EC4\u91D1", "\u5916\u6C47", "MT5", "MT4", "\u6C83\u4EC0", "\u9E70\u6D3E", "\u9E3D\u6D3E", "\u7F8E\u8054\u50A8", "FOMC", "\u8BAE\u606F\u4F1A\u8BAE\u52A0\u606F\u964D\u606F", "\u5916\u6C47IB"];
   var OLD_DEFAULT_TOPICS = ["AI \u5DE5\u5177", "\u6548\u7387\u5DE5\u5177", "\u8BFB\u4E66\u7B14\u8BB0"];
   async function getConfig() {
     const result = await chrome.storage.local.get(CONFIG_KEY);
@@ -4805,7 +4805,12 @@ var xhsExtBackground = (() => {
       migrated = true;
     }
     if (config.thresholds.follow === 0.85) {
-      config.thresholds.follow = 0.3;
+      config.thresholds.follow = 0.5;
+      migrated = true;
+    }
+    const OLD_DEFAULT_THRESHOLDS = { like: 0.4, favorite: 0.5, follow: 0.3, draftComment: 0.4 };
+    if (config.thresholds.like === OLD_DEFAULT_THRESHOLDS.like && config.thresholds.favorite === OLD_DEFAULT_THRESHOLDS.favorite && config.thresholds.follow === OLD_DEFAULT_THRESHOLDS.follow && config.thresholds.draftComment === OLD_DEFAULT_THRESHOLDS.draftComment) {
+      config.thresholds = { like: 0.5, favorite: 0.7, follow: 0.5, draftComment: 0.5 };
       migrated = true;
     }
     if (JSON.stringify(config.task.interestTopics) === JSON.stringify(OLD_DEFAULT_TOPICS)) {
