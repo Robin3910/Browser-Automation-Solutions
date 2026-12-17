@@ -9,9 +9,12 @@ import hashlib
 import os
 import sqlite3
 from contextlib import contextmanager
-from typing import Any, Iterable, Iterator
+from typing import Any, Iterable, Iterator, TYPE_CHECKING
 
 from .schemas import RunReport, parse_iso, utc_now_iso
+
+if TYPE_CHECKING:
+    from .lead_schemas import LeadReport
 
 MIGRATIONS: list[str] = [
     """
@@ -87,6 +90,61 @@ MIGRATIONS: list[str] = [
       received_at  TEXT NOT NULL,
       payload_size INTEGER NOT NULL DEFAULT 0,
       result       TEXT NOT NULL
+    );
+    """,
+    # ---- 线索挖掘（独立任务线） ----
+    """
+    CREATE TABLE IF NOT EXISTS lead (
+      id                INTEGER PRIMARY KEY AUTOINCREMENT,
+      account_id        TEXT NOT NULL,
+      platform_user_id  TEXT NOT NULL,
+      nickname          TEXT NOT NULL DEFAULT '',
+      profile_href      TEXT NOT NULL DEFAULT '',
+      avatar_url        TEXT,
+      bio               TEXT NOT NULL DEFAULT '',
+      ip_location       TEXT NOT NULL DEFAULT '',
+      followers         INTEGER,
+      following         INTEGER,
+      likes_collects    INTEGER,
+      customer_type     TEXT NOT NULL DEFAULT 'unknown',
+      is_ib             INTEGER NOT NULL DEFAULT 0,
+      age_band          TEXT NOT NULL DEFAULT 'unknown',
+      gender_band       TEXT NOT NULL DEFAULT 'unknown',
+      score             INTEGER NOT NULL DEFAULT 0,
+      decision          TEXT NOT NULL DEFAULT 'reject',
+      status            TEXT NOT NULL DEFAULT 'new',
+      reasons_json      TEXT NOT NULL DEFAULT '[]',
+      source_post_href  TEXT,
+      source_comment    TEXT NOT NULL DEFAULT '',
+      followed          INTEGER NOT NULL DEFAULT 0,
+      liked_count       INTEGER NOT NULL DEFAULT 0,
+      first_seen_at     TEXT NOT NULL,
+      last_seen_at      TEXT NOT NULL,
+      UNIQUE(account_id, platform_user_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_lead_decision ON lead(decision, last_seen_at);
+    CREATE INDEX IF NOT EXISTS idx_lead_status ON lead(status);
+
+    CREATE TABLE IF NOT EXISTS lead_interaction (
+      id             INTEGER PRIMARY KEY AUTOINCREMENT,
+      lead_id        INTEGER NOT NULL REFERENCES lead(id) ON DELETE CASCADE,
+      run_id         TEXT NOT NULL,
+      action         TEXT NOT NULL,
+      target_hash    TEXT NOT NULL DEFAULT '',
+      outcome        TEXT NOT NULL,
+      created_at     TEXT NOT NULL,
+      UNIQUE(run_id, lead_id, action, target_hash)
+    );
+    CREATE INDEX IF NOT EXISTS idx_lead_action_lead ON lead_interaction(lead_id);
+    CREATE INDEX IF NOT EXISTS idx_lead_action_run ON lead_interaction(run_id);
+
+    CREATE TABLE IF NOT EXISTS lead_run (
+      run_id       TEXT PRIMARY KEY,
+      account_id   TEXT NOT NULL,
+      started_at   TEXT NOT NULL,
+      finished_at  TEXT,
+      received_at  TEXT NOT NULL,
+      summary_json TEXT NOT NULL
     );
     """,
 ]
@@ -486,6 +544,213 @@ class Database:
             params,
         ).fetchall()
         return [dict(r) for r in rows]
+
+    # ---------- 线索挖掘 ----------
+
+    def record_lead_report(self, report: "LeadReport", payload_size: int = 0) -> dict[str, Any]:
+        """线索上报：按 (account_id, platform_user_id) upsert，互动明细按唯一键去重。"""
+        account_id = report.account.accountId
+        self.ensure_account(account_id, report.account.label, report.account.platform)
+        received_at = utc_now_iso()
+        stored = 0
+        interactions = 0
+        with self.transaction() as conn:
+            for lead in report.leads:
+                first_seen = parse_iso(lead.createdAt).isoformat() if lead.createdAt else received_at
+                last_seen = parse_iso(lead.updatedAt).isoformat() if lead.updatedAt else received_at
+                conn.execute(
+                    """
+                    INSERT INTO lead (account_id, platform_user_id, nickname, profile_href, avatar_url, bio,
+                                      ip_location, followers, following, likes_collects, customer_type, is_ib,
+                                      age_band, gender_band, score, decision, status, reasons_json,
+                                      source_post_href, source_comment, followed, liked_count,
+                                      first_seen_at, last_seen_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(account_id, platform_user_id) DO UPDATE SET
+                      nickname = excluded.nickname,
+                      profile_href = excluded.profile_href,
+                      avatar_url = excluded.avatar_url,
+                      bio = excluded.bio,
+                      ip_location = excluded.ip_location,
+                      followers = excluded.followers,
+                      following = excluded.following,
+                      likes_collects = excluded.likes_collects,
+                      customer_type = excluded.customer_type,
+                      is_ib = excluded.is_ib,
+                      age_band = excluded.age_band,
+                      gender_band = excluded.gender_band,
+                      score = excluded.score,
+                      decision = excluded.decision,
+                      -- 已关注/已复核状态不被较低状态覆盖
+                      status = CASE WHEN lead.status IN ('followed') THEN lead.status ELSE excluded.status END,
+                      reasons_json = excluded.reasons_json,
+                      source_post_href = COALESCE(excluded.source_post_href, lead.source_post_href),
+                      source_comment = excluded.source_comment,
+                      followed = MAX(lead.followed, excluded.followed),
+                      liked_count = MAX(lead.liked_count, excluded.liked_count),
+                      last_seen_at = excluded.last_seen_at
+                    """,
+                    (
+                        account_id, lead.platformUserId, lead.nickname, lead.profileHref, lead.avatarUrl,
+                        lead.bio, lead.ipLocation, lead.followers, lead.following, lead.likesAndCollects,
+                        lead.customerType, 1 if lead.isIb else 0, lead.ageBand, lead.genderBand, lead.score,
+                        lead.decision, lead.status, __import__("json").dumps(lead.reasons, ensure_ascii=False),
+                        lead.sourcePostHref, lead.sourceCommentSnippet, 1 if lead.followed else 0,
+                        lead.likedCount, first_seen, last_seen,
+                    ),
+                )
+                stored += 1
+            lead_ids = {
+                row["platform_user_id"]: row["id"]
+                for row in conn.execute(
+                    "SELECT id, platform_user_id FROM lead WHERE account_id = ?", (account_id,)
+                ).fetchall()
+            }
+            for item in report.interactions:
+                platform_user_id = item.platformUserId or item.leadKey.split(":", 1)[-1]
+                lead_id = lead_ids.get(platform_user_id)
+                if lead_id is None:
+                    continue
+                cursor = conn.execute(
+                    """
+                    INSERT OR IGNORE INTO lead_interaction (lead_id, run_id, action, target_hash, outcome, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        lead_id, report.runId, item.action, item.targetHash, item.outcome,
+                        parse_iso(item.createdAt).isoformat() if item.createdAt else received_at,
+                    ),
+                )
+                interactions += cursor.rowcount
+            conn.execute(
+                """
+                INSERT INTO lead_run (run_id, account_id, started_at, finished_at, received_at, summary_json)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(run_id) DO UPDATE SET
+                  finished_at = excluded.finished_at, received_at = excluded.received_at,
+                  summary_json = excluded.summary_json
+                """,
+                (
+                    report.runId, account_id, parse_iso(report.startedAt).isoformat(),
+                    parse_iso(report.finishedAt).isoformat() if report.finishedAt else None,
+                    received_at, report.summary.model_dump_json(),
+                ),
+            )
+        return {"ok": True, "runId": report.runId, "leadsStored": stored, "interactionsStored": interactions}
+
+    def list_leads(
+        self,
+        *,
+        decision: str | None = None,
+        status: str | None = None,
+        account: str | None = None,
+        followed: str | None = None,
+        q: str | None = None,
+        date_from: str | None = None,
+        date_to: str | None = None,
+        page: int = 1,
+        page_size: int = 50,
+    ) -> dict[str, Any]:
+        where: list[str] = []
+        params: list[Any] = []
+        if decision:
+            where.append("decision = ?")
+            params.append(decision)
+        if status:
+            where.append("status = ?")
+            params.append(status)
+        if account:
+            where.append("account_id = ?")
+            params.append(account)
+        if followed == "yes":
+            where.append("followed = 1")
+        elif followed == "no":
+            where.append("followed = 0")
+        if q:
+            where.append("(nickname LIKE ? OR bio LIKE ? OR platform_user_id = ?)")
+            like = f"%{q}%"
+            params.extend([like, like, q])
+        if date_from:
+            where.append("last_seen_at >= ?")
+            params.append(parse_iso(date_from).isoformat())
+        if date_to:
+            where.append("last_seen_at < ?")
+            params.append(parse_iso(date_to).isoformat())
+        clause = f"WHERE {' AND '.join(where)}" if where else ""
+        total = self.conn.execute(f"SELECT COUNT(*) AS n FROM lead {clause}", params).fetchone()["n"]
+        page = max(1, page)
+        page_size = min(200, max(1, page_size))
+        rows = self.conn.execute(
+            f"SELECT * FROM lead {clause} ORDER BY last_seen_at DESC LIMIT ? OFFSET ?",
+            [*params, page_size, (page - 1) * page_size],
+        ).fetchall()
+        items = []
+        for row in rows:
+            item = dict(row)
+            item["reasons"] = __import__("json").loads(item.pop("reasons_json") or "[]")
+            item["followed"] = bool(item["followed"])
+            item["is_ib"] = bool(item["is_ib"])
+            items.append(item)
+        return {"total": total, "page": page, "pageSize": page_size, "items": items}
+
+    def get_lead(self, lead_id: int) -> dict[str, Any] | None:
+        row = self.conn.execute("SELECT * FROM lead WHERE id = ?", (lead_id,)).fetchone()
+        if row is None:
+            return None
+        item = dict(row)
+        item["reasons"] = __import__("json").loads(item.pop("reasons_json") or "[]")
+        item["followed"] = bool(item["followed"])
+        item["is_ib"] = bool(item["is_ib"])
+        item["interactions"] = [
+            dict(r)
+            for r in self.conn.execute(
+                "SELECT run_id, action, target_hash, outcome, created_at FROM lead_interaction "
+                "WHERE lead_id = ? ORDER BY created_at DESC LIMIT 200",
+                (lead_id,),
+            ).fetchall()
+        ]
+        return item
+
+    def update_lead(self, lead_id: int, *, status: str | None = None, note: str | None = None) -> bool:
+        sets: list[str] = []
+        params: list[Any] = []
+        if status:
+            if status not in ("new", "qualified", "maybe", "rejected", "followed", "blocked", "replied"):
+                return False
+            sets.append("status = ?")
+            params.append(status)
+        if note is not None:
+            row = self.conn.execute("SELECT reasons_json FROM lead WHERE id = ?", (lead_id,)).fetchone()
+            if row is None:
+                return False
+            reasons = __import__("json").loads(row["reasons_json"] or "[]")
+            reasons.append(f"[人工备注] {note[:500]}")
+            sets.append("reasons_json = ?")
+            params.append(__import__("json").dumps(reasons, ensure_ascii=False))
+        if not sets:
+            return False
+        sets.append("last_seen_at = last_seen_at")
+        params.append(lead_id)
+        cursor = self.conn.execute(f"UPDATE lead SET {', '.join(sets)} WHERE id = ?", params)
+        return cursor.rowcount > 0
+
+    def lead_stats(self) -> dict[str, Any]:
+        row = self.conn.execute(
+            """
+            SELECT COUNT(*) AS leads,
+                   SUM(CASE WHEN decision = 'target' THEN 1 ELSE 0 END) AS targets,
+                   SUM(CASE WHEN decision = 'maybe' THEN 1 ELSE 0 END) AS maybe,
+                   SUM(CASE WHEN decision = 'reject' THEN 1 ELSE 0 END) AS rejected,
+                   SUM(CASE WHEN followed = 1 THEN 1 ELSE 0 END) AS followed,
+                   SUM(CASE WHEN is_ib = 1 THEN 1 ELSE 0 END) AS ib,
+                   SUM(liked_count) AS liked
+            FROM lead
+            """
+        ).fetchone()
+        by_decision = self.conn.execute(
+            "SELECT decision, COUNT(*) AS n FROM lead GROUP BY decision"
+        ).fetchall()
+        return {**dict(row), "byDecision": {r["decision"]: r["n"] for r in by_decision}}
 
     def prune(self, retention_days: int) -> dict[str, int]:
         from datetime import timedelta

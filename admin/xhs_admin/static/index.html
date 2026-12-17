@@ -63,6 +63,7 @@
     <button data-tab="runs">运行记录</button>
     <button data-tab="actions">动作明细</button>
     <button data-tab="accounts">账号</button>
+    <button data-tab="leads">线索</button>
   </div>
 
   <!-- 总览 -->
@@ -174,6 +175,55 @@
       <div class="muted" style="margin-top:10px">
         上报 token 与账号绑定：一个账号可配置多个执行端 token，泄露时单独吊销即可。
       </div>
+    </div>
+  </section>
+
+  <!-- 线索 -->
+  <section id="tab-leads" class="hidden">
+    <div class="card">
+      <h2>筛选</h2>
+      <div class="filters">
+        <select id="leadDecision">
+          <option value="">全部判定</option>
+          <option value="target">目标客户</option>
+          <option value="maybe">观察</option>
+          <option value="reject">淘汰</option>
+        </select>
+        <select id="leadStatusFilter">
+          <option value="">全部状态</option>
+          <option value="qualified">qualified</option>
+          <option value="maybe">maybe</option>
+          <option value="followed">followed</option>
+          <option value="rejected">rejected</option>
+          <option value="new">new</option>
+          <option value="replied">replied</option>
+          <option value="blocked">blocked</option>
+        </select>
+        <select id="leadFollowed">
+          <option value="">关注状态</option>
+          <option value="yes">已关注</option>
+          <option value="no">未关注</option>
+        </select>
+        <input type="search" id="leadSearch" placeholder="昵称 / 简介 / 用户ID" />
+        <button id="leadRefresh" style="border:1px solid var(--line);background:#fff;border-radius:8px;padding:6px 12px;cursor:pointer">查询</button>
+        <button id="leadExport" style="border:1px solid var(--line);background:#fff;border-radius:8px;padding:6px 12px;cursor:pointer">导出 CSV</button>
+      </div>
+    </div>
+    <div class="card"><h2>汇总</h2><div class="stats" id="leadStats"></div></div>
+    <div class="card">
+      <h2>线索列表</h2>
+      <table>
+        <thead><tr>
+          <th>最近更新</th><th>昵称</th><th>判定</th><th class="num">分数</th><th>类型</th>
+          <th>年龄</th><th>性别</th><th>IB</th><th>关注</th><th class="num">赞</th><th>状态</th><th></th>
+        </tr></thead>
+        <tbody id="leadRows"></tbody>
+      </table>
+      <div class="pager">
+        <span id="leadPageInfo"></span>
+        <button id="leadPrev">上一页</button><button id="leadNext">下一页</button>
+      </div>
+      <div id="leadDetail" class="hidden" style="margin-top:14px"></div>
     </div>
   </section>
 </main>
@@ -343,12 +393,109 @@ async function loadActions() {
   $('actNext').disabled = actState.page >= pages;
 }
 
+// ---------- 线索 ----------
+const leadState = { page: 1, pageSize: 30 };
+const DECISION_LABEL = { target: '目标', maybe: '观察', reject: '淘汰' };
+
+function leadQs() {
+  const qs = new URLSearchParams({ page: leadState.page, pageSize: leadState.pageSize });
+  for (const [id, key] of [['leadDecision', 'decision'], ['leadStatusFilter', 'status'], ['leadFollowed', 'followed'], ['leadSearch', 'q']]) {
+    if ($(id).value.trim()) qs.set(key, $(id).value.trim());
+  }
+  return qs;
+}
+
+async function loadLeadStats() {
+  const s = await api('/api/v1/leads/stats');
+  $('leadStats').innerHTML = `
+    <div class="stat">线索总数<b>${s.leads || 0}</b></div>
+    <div class="stat">目标客户<b>${s.targets || 0}</b></div>
+    <div class="stat">观察<b>${s.maybe || 0}</b></div>
+    <div class="stat">淘汰<b>${s.rejected || 0}</b></div>
+    <div class="stat">已关注<b>${s.followed || 0}</b></div>
+    <div class="stat">累计点赞<b>${s.liked || 0}</b></div>
+    <div class="stat">IB/经纪<b>${s.ib || 0}</b></div>`;
+}
+
+async function loadLeads() {
+  const data = await api('/api/v1/leads?' + leadQs());
+  $('leadRows').innerHTML = data.items.map((l) => `<tr>
+    <td>${fmtShort(l.last_seen_at)}</td>
+    <td>${esc(l.nickname)} <span class="muted">${esc(l.platform_user_id)}</span></td>
+    <td><span class="badge ${l.decision === 'target' ? 'finished' : l.decision === 'maybe' ? 'aborted' : 'stopped'}">${DECISION_LABEL[l.decision] || esc(l.decision)}</span></td>
+    <td class="num">${l.score}</td>
+    <td>${esc(l.customer_type)}</td>
+    <td>${esc(l.age_band)}</td>
+    <td>${esc(l.gender_band)}</td>
+    <td>${l.is_ib ? '是' : ''}</td>
+    <td>${l.followed ? '✓' : ''}</td>
+    <td class="num">${l.liked_count}</td>
+    <td>${esc(l.status)}</td>
+    <td><span class="link" data-lead="${l.id}">详情</span></td>
+  </tr>`).join('') || '<tr><td colspan="12" class="muted">暂无线索</td></tr>';
+  const pages = Math.max(1, Math.ceil(data.total / leadState.pageSize));
+  $('leadPageInfo').textContent = `第 ${leadState.page} / ${pages} 页 · 共 ${data.total} 条`;
+  $('leadPrev').disabled = leadState.page <= 1;
+  $('leadNext').disabled = leadState.page >= pages;
+  document.querySelectorAll('[data-lead]').forEach((el) => { el.onclick = () => showLead(el.dataset.lead); });
+}
+
+async function showLead(id) {
+  const l = await api('/api/v1/leads/' + id);
+  $('leadDetail').classList.remove('hidden');
+  const rows = (l.interactions || []).map((a) => `<tr>
+    <td>${fmtTime(a.created_at)}</td><td>${esc(a.action)}</td>
+    <td class="outcome-${esc(a.outcome)}">${esc(a.outcome)}</td>
+    <td>${esc(a.target_hash)}</td><td class="muted">${esc(a.run_id)}</td></tr>`).join('');
+  $('leadDetail').innerHTML = `
+    <h2>线索详情：${esc(l.nickname)} <span class="muted">${esc(l.platform_user_id)}</span></h2>
+    <div class="stats" style="margin-bottom:10px">
+      <div class="stat">判定<b style="font-size:16px">${DECISION_LABEL[l.decision] || esc(l.decision)}</b></div>
+      <div class="stat">分数<b>${l.score}</b></div>
+      <div class="stat">客户类型<b style="font-size:14px">${esc(l.customer_type)}</b></div>
+      <div class="stat">年龄/性别<b style="font-size:14px">${esc(l.age_band)} / ${esc(l.gender_band)}</b></div>
+      <div class="stat">IB/经纪<b style="font-size:14px">${l.is_ib ? '是' : '否'}</b></div>
+      <div class="stat">已关注<b style="font-size:14px">${l.followed ? '是' : '否'} · 赞 ${l.liked_count}</b></div>
+    </div>
+    <p><b>简介：</b>${esc(l.bio || '（无）')} <span class="muted">IP ${esc(l.ip_location || '未知')}</span></p>
+    <p><b>理由：</b>${esc((l.reasons || []).join('；') || '（无）')}</p>
+    <p><b>来源评论：</b>${esc(l.source_comment || '（无）')} ${l.source_post_href ? `· <a href="${esc(l.source_post_href)}" target="_blank" class="link">原帖</a>` : ''}</p>
+    <p><b>主页：</b><a href="${esc(l.profile_href)}" target="_blank" class="link">${esc(l.profile_href)}</a></p>
+    <div class="row" style="display:flex;gap:8px;margin:8px 0">
+      <select id="leadStatusSet">
+        ${['new', 'qualified', 'maybe', 'followed', 'replied', 'blocked', 'rejected'].map((s) => `<option value="${s}" ${s === l.status ? 'selected' : ''}>${s}</option>`).join('')}
+      </select>
+      <button id="leadStatusSave">保存状态</button>
+      <input id="leadNote" type="search" placeholder="人工备注" style="max-width:260px" />
+      <button id="leadNoteSave">添加备注</button>
+    </div>
+    <table><thead><tr><th>时间</th><th>动作</th><th>结果</th><th>目标</th><th>任务</th></tr></thead>
+    <tbody>${rows || '<tr><td colspan="5" class="muted">暂无互动记录</td></tr>'}</tbody></table>`;
+  $('leadStatusSave').onclick = async () => {
+    await fetch('/api/v1/leads/' + id, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status: $('leadStatusSet').value }) });
+    await showLead(id); await loadLeads(); await loadLeadStats();
+  };
+  $('leadNoteSave').onclick = async () => {
+    const note = $('leadNote').value.trim();
+    if (!note) return;
+    await fetch('/api/v1/leads/' + id, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ note }) });
+    $('leadNote').value = '';
+    await showLead(id);
+  };
+  $('leadDetail').scrollIntoView({ behavior: 'smooth' });
+}
+
+$('leadRefresh').onclick = () => { leadState.page = 1; loadLeads(); loadLeadStats(); };
+$('leadPrev').onclick = () => { leadState.page -= 1; loadLeads(); };
+$('leadNext').onclick = () => { leadState.page += 1; loadLeads(); };
+$('leadExport').onclick = () => { location.href = '/api/v1/leads/export.csv?' + leadQs(); };
+
 // ---------- tabs ----------
-const loaders = { overview: loadOverview, runs: loadRuns, actions: loadActions, accounts: () => loadAccounts([]) };
+const loaders = { overview: loadOverview, runs: loadRuns, actions: loadActions, accounts: () => loadAccounts([]), leads: () => { loadLeadStats(); loadLeads(); } };
 document.querySelectorAll('.tabs button').forEach((btn) => {
   btn.onclick = () => {
     document.querySelectorAll('.tabs button').forEach((b) => b.classList.toggle('active', b === btn));
-    for (const tab of ['overview', 'runs', 'actions', 'accounts']) {
+    for (const tab of ['overview', 'runs', 'actions', 'accounts', 'leads']) {
       $('tab-' + tab).classList.toggle('hidden', tab !== btn.dataset.tab);
     }
     loaders[btn.dataset.tab]?.();

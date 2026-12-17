@@ -4061,12 +4061,38 @@
     dailyLimit: external_exports.number().int().min(0),
     cooldownMs: external_exports.number().int().min(0)
   });
+  var LeadMiningSchema = external_exports.object({
+    enabled: external_exports.boolean().default(true),
+    /** 命中多少个目标客户后结束（与评论扫描上限任一达到即结束） */
+    maxTargetsPerRun: external_exports.number().int().min(1).max(500).default(10),
+    /** 最多扫描多少条评论 */
+    maxCommentsScan: external_exports.number().int().min(1).max(5e3).default(200),
+    /** 最多打开多少个主页（保护上限） */
+    maxProfilesPerRun: external_exports.number().int().min(1).max(2e3).default(100),
+    /** 每个主页分析几篇帖子 */
+    profilePostsToAnalyze: external_exports.number().int().min(1).max(30).default(6),
+    /** 目标客户分数线（0-100） */
+    targetScore: external_exports.number().int().min(0).max(100).default(70),
+    /** 观察档下限（低于此分淘汰） */
+    maybeScore: external_exports.number().int().min(0).max(100).default(40),
+    /** 最低年龄：只有明确低于该年龄的证据才淘汰 */
+    minAge: external_exports.number().int().min(0).max(100).default(20),
+    /** 是否保存淘汰线索（默认只存目标/观察） */
+    saveRejected: external_exports.boolean().default(false),
+    /** 命中即淘汰的关键词（IB/经纪/返佣等） */
+    excludeKeywords: external_exports.array(external_exports.string()).default(["IB", "\u8FD4\u4F63", "\u62DB\u5546", "\u5F00\u6237", "\u5165\u91D1", "\u4EE3\u7406", "\u7ECF\u7EAA\u4EBA", "\u5E73\u53F0\u5546"]),
+    /** 每个目标点赞几篇帖子 */
+    likePostsPerTarget: external_exports.number().int().min(0).max(10).default(2),
+    /** 判定为目标后是否自动关注 */
+    followTargets: external_exports.boolean().default(true),
+    /** 判定为目标后是否自动点赞其帖子 */
+    likeTargets: external_exports.boolean().default(true),
+    /** 滚动评论区时的停顿 */
+    commentScrollPauseMs: external_exports.number().int().min(300).default(1500)
+  }).default({});
   var ConfigSchema = external_exports.object({
     browser: external_exports.object({
-      /** launch = Playwright 持久化 profile；cdp = 接入已开放调试端口的浏览器 */
-      mode: external_exports.enum(["launch", "cdp"]).default("launch"),
       userDataDir: external_exports.string().default(".profile"),
-      cdpUrl: external_exports.string().default("http://127.0.0.1:9222"),
       headless: external_exports.boolean().default(false)
     }).default({}),
     task: external_exports.object({
@@ -4149,8 +4175,9 @@
       /** 保留最近 N 次任务的 trace/截图（方案 6） */
       keepRuns: external_exports.number().int().min(1).default(3)
     }).default({}),
+    leadMining: LeadMiningSchema,
     reporting: external_exports.object({
-      /** 管理后台地址；留空则不上报 */
+      /** 管理后台地址；留空则不上报（扩展端会在 storage 里填入写死的默认值） */
       endpoint: external_exports.string().default(""),
       /** 上报 token（建议用环境变量传入） */
       token: external_exports.string().default(""),
@@ -4161,6 +4188,16 @@
       timeoutMs: external_exports.number().int().min(500).default(1e4),
       /** outbox 文件（相对 dataDir） */
       outboxFile: external_exports.string().default("report-outbox.json")
+    }).default({}),
+    /** 企业微信机器人推送：任务完成 / 卡住暂停时通知 */
+    notify: external_exports.object({
+      enabled: external_exports.boolean().default(true),
+      /** 企业微信机器人 webhook 地址；留空则不推送 */
+      webhookUrl: external_exports.string().default(""),
+      /** 任务正常结束时推送 */
+      onFinished: external_exports.boolean().default(true),
+      /** 任务暂停/异常卡住时推送 */
+      onPaused: external_exports.boolean().default(true)
     }).default({})
   });
   var DEFAULT_CONFIG = ConfigSchema.parse({
@@ -4250,6 +4287,17 @@
     if (!configLoaded) await loadConfig();
     await refreshDrafts();
   }
+  async function refreshAccounts(config) {
+    const cfg = config ?? await send({ type: "GET_CONFIG" });
+    const select = input("reportAccountSelect");
+    const result = await send({ type: "LIST_ACCOUNTS" });
+    const accounts = result.accounts ?? [];
+    if (cfg.reporting.accountId && !accounts.some((a) => a.id === cfg.reporting.accountId)) {
+      accounts.unshift({ id: cfg.reporting.accountId, label: cfg.reporting.accountLabel || cfg.reporting.accountId });
+    }
+    select.innerHTML = accounts.length ? accounts.map((a) => `<option value="${escapeHtml(a.id)}">${escapeHtml(a.label)}\uFF08${escapeHtml(a.id)}\uFF09</option>`).join("") : '<option value="">\u540E\u53F0\u6682\u65E0\u8D26\u53F7</option>';
+    select.value = cfg.reporting.accountId;
+  }
   async function loadConfig() {
     const config = await send({ type: "GET_CONFIG" });
     input("stage").value = String(config.task.stage);
@@ -4269,6 +4317,10 @@
     input("reportToken").value = config.reporting.token;
     input("reportAccountId").value = config.reporting.accountId;
     input("reportAccountLabel").value = config.reporting.accountLabel;
+    await refreshAccounts(config);
+    input("notifyWebhook").value = config.notify.webhookUrl;
+    input("notifyFinished").checked = config.notify.onFinished;
+    input("notifyPaused").checked = config.notify.onPaused;
     input("draftMaxLength").value = String(config.ai.draftMaxLength);
     input("likeLimit").value = String(config.actions.like.dailyLimit);
     input("favoriteLimit").value = String(config.actions.favorite.dailyLimit);
@@ -4278,6 +4330,18 @@
     input("thresholdFavorite").value = String(config.thresholds.favorite);
     input("thresholdFollow").value = String(config.thresholds.follow);
     input("thresholdDraftComment").value = String(config.thresholds.draftComment);
+    input("leadEnabled").checked = config.leadMining.enabled;
+    input("leadMaxTargets").value = String(config.leadMining.maxTargetsPerRun);
+    input("leadMaxComments").value = String(config.leadMining.maxCommentsScan);
+    input("leadTargetScore").value = String(config.leadMining.targetScore);
+    input("leadMaybeScore").value = String(config.leadMining.maybeScore);
+    input("leadLikeCount").value = String(config.leadMining.likePostsPerTarget);
+    input("leadProfilePosts").value = String(config.leadMining.profilePostsToAnalyze);
+    input("leadFollow").checked = config.leadMining.followTargets;
+    input("leadLike").checked = config.leadMining.likeTargets;
+    input("leadSaveRejected").checked = config.leadMining.saveRejected;
+    input("leadExclude").value = config.leadMining.excludeKeywords.join("\uFF0C");
+    input("leadMinAge").value = String(config.leadMining.minAge);
     configLoaded = true;
   }
   async function refreshDrafts() {
@@ -4343,6 +4407,10 @@
     "reportToken",
     "reportAccountId",
     "reportAccountLabel",
+    "reportAccountSelect",
+    "notifyWebhook",
+    "notifyFinished",
+    "notifyPaused",
     "likeLimit",
     "favoriteLimit",
     "followLimit",
@@ -4350,7 +4418,19 @@
     "thresholdLike",
     "thresholdFavorite",
     "thresholdFollow",
-    "thresholdDraftComment"
+    "thresholdDraftComment",
+    "leadEnabled",
+    "leadMaxTargets",
+    "leadMaxComments",
+    "leadTargetScore",
+    "leadMaybeScore",
+    "leadLikeCount",
+    "leadProfilePosts",
+    "leadFollow",
+    "leadLike",
+    "leadSaveRejected",
+    "leadExclude",
+    "leadMinAge"
   ];
   var saving = false;
   var pendingSave = false;
@@ -4375,10 +4455,20 @@
         },
         ai: { model: input("model").value.trim() || "deepseek-v4-flash", apiKey: input("apiKey").value.trim(), autoComment: input("autoComment").checked, enableVision: input("enableVision").checked, draftMaxLength: clampLength(input("draftMaxLength").value, 20) },
         reporting: {
+          // 地址与 token 已内置（隐藏字段随配置保存），用户只需选择账号
           endpoint: input("reportEndpoint").value.trim(),
           token: input("reportToken").value.trim(),
-          accountId: input("reportAccountId").value.trim() || "acc-01",
-          accountLabel: input("reportAccountLabel").value.trim()
+          accountId: input("reportAccountSelect").value || input("reportAccountId").value.trim() || "acc-01",
+          accountLabel: (() => {
+            const select = input("reportAccountSelect");
+            const opt = select.selectedOptions[0];
+            return opt && opt.value ? opt.textContent?.replace(/（[^（）]*）\s*$/, "").trim() || "" : input("reportAccountLabel").value.trim();
+          })()
+        },
+        notify: {
+          webhookUrl: input("notifyWebhook").value.trim(),
+          onFinished: input("notifyFinished").checked,
+          onPaused: input("notifyPaused").checked
         },
         thresholds: {
           like: clamp01(input("thresholdLike").value, 0.5),
@@ -4391,6 +4481,20 @@
           favorite: { enabled: input("enableFavorite").checked, dailyLimit: clampLimit(input("favoriteLimit").value, 15) },
           follow: { enabled: input("enableFollow").checked, dailyLimit: clampLimit(input("followLimit").value, 10) },
           comment: { dailyLimit: clampLimit(input("commentLimit").value, 10) }
+        },
+        leadMining: {
+          enabled: input("leadEnabled").checked,
+          maxTargetsPerRun: clampLimit(input("leadMaxTargets").value, 10) || 10,
+          maxCommentsScan: clampLimit(input("leadMaxComments").value, 200) || 200,
+          targetScore: Math.min(100, clampLimit(input("leadTargetScore").value, 70)),
+          maybeScore: Math.min(100, clampLimit(input("leadMaybeScore").value, 40)),
+          likePostsPerTarget: Math.min(10, clampLimit(input("leadLikeCount").value, 2)),
+          profilePostsToAnalyze: clampLimit(input("leadProfilePosts").value, 6) || 6,
+          followTargets: input("leadFollow").checked,
+          likeTargets: input("leadLike").checked,
+          saveRejected: input("leadSaveRejected").checked,
+          minAge: clampLimit(input("leadMinAge").value, 20),
+          excludeKeywords: input("leadExclude").value.split(/[,，]/).map((s) => s.trim()).filter(Boolean)
         }
       };
       const result = await send({ type: "SET_CONFIG", config: patch });
@@ -4421,6 +4525,10 @@
           input("reportToken").value = result.config.reporting.token;
           input("reportAccountId").value = result.config.reporting.accountId;
           input("reportAccountLabel").value = result.config.reporting.accountLabel;
+          input("reportAccountSelect").value = result.config.reporting.accountId;
+          input("notifyWebhook").value = result.config.notify.webhookUrl;
+          input("notifyFinished").checked = result.config.notify.onFinished;
+          input("notifyPaused").checked = result.config.notify.onPaused;
         }
       } else {
         $("saveHint").className = "muted err";
@@ -4442,6 +4550,78 @@
       void saveConfig();
     });
   }
+  async function refreshLead() {
+    const status = await send({ type: "LEAD_GET_STATUS" });
+    const running = status.state === "running" || status.state === "paused";
+    $("leadRun").disabled = running;
+    $("leadPause").disabled = status.state !== "running";
+    $("leadResume").disabled = status.state !== "paused";
+    $("leadStop").disabled = !running;
+    const reason = $("leadReason");
+    if (status.state === "paused" && status.reason) {
+      reason.style.display = "block";
+      reason.textContent = `\u6682\u505C\u539F\u56E0\uFF1A${status.reason}`;
+    } else reason.style.display = "none";
+    $("leadHint").textContent = status.tabActive ? "\u2713 \u68C0\u6D4B\u5230\u5C0F\u7EA2\u4E66\u6807\u7B7E\u9875\uFF0C\u8BF7\u4FDD\u6301\u53EF\u89C1" : "\u26A0 \u672A\u68C0\u6D4B\u5230\u5C0F\u7EA2\u4E66\u6807\u7B7E\u9875";
+    const s = status.summary;
+    $("leadStats").innerHTML = [
+      ["\u8BC4\u8BBA", s.commentsScanned],
+      ["\u4E3B\u9875", s.profilesOpened],
+      ["\u76EE\u6807", s.targets],
+      ["\u89C2\u5BDF", s.maybe],
+      ["\u6DD8\u6C70", s.rejected],
+      ["\u5173\u6CE8", s.followed],
+      ["\u70B9\u8D5E", s.liked]
+    ].map(([k, v]) => `<div>${k}<b>${v ?? 0}</b></div>`).join("");
+    const { leads } = await send({ type: "LEAD_LIST" });
+    $("leadCount").textContent = leads.length ? `\xB7 ${leads.length} \u6761` : "";
+    $("leadList").innerHTML = leads.length ? leads.slice(0, 50).map((l) => {
+      const decision = String(l.decision ?? "");
+      const label = decision === "target" ? "\u76EE\u6807" : decision === "maybe" ? "\u89C2\u5BDF" : "\u6DD8\u6C70";
+      const followed = l.followed ? " \xB7 \u5DF2\u5173\u6CE8" : "";
+      const liked = Number(l.likedCount ?? 0) > 0 ? ` \xB7 \u8D5E${l.likedCount}` : "";
+      return `<div class="draft"><div class="muted">${escapeHtml(label)} \xB7 ${escapeHtml(String(l.nickname ?? ""))} \xB7 ${l.score ?? 0} \u5206${followed}${liked}</div>
+          <div class="text">${escapeHtml((Array.isArray(l.reasons) ? l.reasons : []).join("\uFF1B").slice(0, 120))}</div></div>`;
+    }).join("") : '<div class="muted">\u6682\u65E0\u7EBF\u7D22</div>';
+  }
+  $("leadRun").onclick = async () => {
+    const result = await send({ type: "LEAD_START" });
+    if (!result.ok && result.reason) {
+      $("leadReason").style.display = "block";
+      $("leadReason").textContent = `\u65E0\u6CD5\u542F\u52A8\uFF1A${result.reason}`;
+      return;
+    }
+    await refreshLead();
+  };
+  $("leadPause").onclick = async () => {
+    await send({ type: "LEAD_PAUSE" });
+    await refreshLead();
+  };
+  $("leadResume").onclick = async () => {
+    await send({ type: "LEAD_RESUME" });
+    await refreshLead();
+  };
+  $("leadStop").onclick = async () => {
+    await send({ type: "LEAD_STOP" });
+    await refreshLead();
+  };
+  $("notifyTest").onclick = async () => {
+    const hint = $("notifyHint");
+    hint.className = "muted";
+    hint.textContent = "\u53D1\u9001\u4E2D\u2026";
+    const result = await send({ type: "NOTIFY_TEST" });
+    if (result.ok) {
+      hint.className = "muted ok";
+      hint.textContent = "\u2713 \u5DF2\u53D1\u9001\uFF0C\u8BF7\u67E5\u770B\u4F01\u4E1A\u5FAE\u4FE1\u7FA4";
+    } else {
+      hint.className = "muted err";
+      hint.textContent = `\u2717 ${result.skipped ?? result.error ?? "\u53D1\u9001\u5931\u8D25"}`;
+    }
+  };
+  void refreshLead();
+  setInterval(() => {
+    void refreshLead();
+  }, 3e3);
   $("exportAudit").onclick = async () => {
     const { json } = await send({ type: "EXPORT_AUDIT" });
     const blob = new Blob([json], { type: "application/json" });

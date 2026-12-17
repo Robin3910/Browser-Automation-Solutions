@@ -183,9 +183,13 @@
       return t.includes(title.slice(0, 20)) && (!authorName || a.includes(authorName.slice(0, 10)));
     }) ?? null;
   }
+  var feedLocation = null;
   async function openNote(title, href) {
     if (firstVisible(document, [".interact-container .buttons.engage-bar-style"])) {
       return { ok: true, opened: false };
+    }
+    if (location.pathname.startsWith("/explore") || location.pathname === "/") {
+      feedLocation = { href: location.href, title };
     }
     const cards = Array.from(document.querySelectorAll(SEL.card.join(", ")));
     let card = null;
@@ -220,16 +224,25 @@
     const m = href.match(/\/explore\/([0-9a-zA-Z]+)/);
     return m?.[1] ?? null;
   }
-  function closeNote() {
+  async function closeNote() {
+    const current = detectState();
+    if (current === "feed") return true;
+    if (current !== "detail" && current !== "author_page") {
+      location.replace(feedLocation?.href ?? "https://www.xiaohongshu.com/explore");
+      return false;
+    }
     const closeBtn = firstVisible(document, SEL.detailCloseButton);
-    if (closeBtn) {
+    if (current === "detail" && closeBtn) {
       closeBtn.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, view: window, button: 0 }));
-      return true;
+    } else {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true }));
     }
-    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true }));
-    if (/^\/(explore|discovery\/item)\/[0-9a-zA-Z]+/.test(location.pathname)) {
-      setTimeout(() => history.back(), 150);
+    const start = Date.now();
+    while (Date.now() - start < 3e3) {
+      if (detectState() === "feed") return true;
+      await new Promise((r) => setTimeout(r, 150));
     }
+    location.replace(feedLocation?.href ?? "https://www.xiaohongshu.com/explore");
     return false;
   }
   function isActive(el, action) {
@@ -371,7 +384,7 @@
   async function publishComment(draft) {
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const jitter = (min = 700, max = 1300) => sleep(min + Math.random() * (max - min));
-    const realClick = (el) => {
+    const realClick2 = (el) => {
       const opts = { bubbles: true, cancelable: true, view: window };
       el.dispatchEvent(new MouseEvent("mouseover", opts));
       el.dispatchEvent(new MouseEvent("mousedown", opts));
@@ -385,7 +398,7 @@
     ) ?? null;
     const trigger = findTrigger();
     if (!trigger) return { ok: false, reason: "\u672A\u627E\u5230\u300C\u8BF4\u70B9\u4EC0\u4E48...\u300D/\u300C\u8BC4\u8BBA\u300D\u8BC4\u8BBA\u5165\u53E3" };
-    realClick(trigger);
+    realClick2(trigger);
     await jitter();
     let inputEl = firstVisible(document, [
       "#content-textarea",
@@ -393,7 +406,7 @@
       '.input-box [contenteditable="true"]'
     ]);
     if (!inputEl) return { ok: false, reason: "\u672A\u627E\u5230\u8BC4\u8BBA\u8F93\u5165\u6846\uFF08\u9875\u9762\u7ED3\u6784\u53EF\u80FD\u53D8\u5316\uFF09" };
-    realClick(inputEl);
+    realClick2(inputEl);
     await jitter(200, 500);
     const isEditable = (el) => !el.hasAttribute("readonly") && !el.hasAttribute("disabled") && (el.isContentEditable === true || el.tagName === "TEXTAREA" || el.tagName === "INPUT");
     if (!isEditable(inputEl)) return { ok: false, reason: "\u8BC4\u8BBA\u8F93\u5165\u6846\u4E0D\u53EF\u7F16\u8F91" };
@@ -436,7 +449,7 @@
     if (sendBtn.hasAttribute("disabled") || sendBtn.classList.contains("gray")) {
       return { ok: false, reason: "\u53D1\u5E03\u6309\u94AE\u5904\u4E8E\u7981\u7528\u72B6\u6001\uFF08\u8BC4\u8BBA\u53EF\u80FD\u672A\u6B63\u786E\u8F93\u5165\uFF09" };
     }
-    realClick(sendBtn);
+    realClick2(sendBtn);
     const start = Date.now();
     while (Date.now() - start < 5e3) {
       const text = inputEl instanceof HTMLTextAreaElement || inputEl instanceof HTMLInputElement ? inputEl.value : inputEl.textContent ?? "";
@@ -476,6 +489,162 @@
     const allowed = /* @__PURE__ */ new Set(["like", "favorite", "follow", "comment"]);
     const actions = (msg.actions ?? []).map((a) => ({ action: String(a?.action ?? ""), text: typeof a?.text === "string" ? a.text : void 0 })).filter((a) => allowed.has(a.action));
     return { results: await executeBatch(actions, { title: msg.title ?? "", authorName: msg.authorName ?? "", enableComment: !!msg.comment }) };
+  }
+
+  // extension/src/content/lead-dom.ts
+  function isVisible2(el) {
+    const rect = el.getBoundingClientRect();
+    const style = window.getComputedStyle(el);
+    return rect.width > 0 && rect.height > 0 && style.display !== "none" && style.visibility !== "hidden";
+  }
+  function textOf2(el, max = 400) {
+    return el ? truncate((el.textContent ?? "").replace(/\s+/g, " ").trim(), max) : "";
+  }
+  function realClick(el) {
+    const opts = { bubbles: true, cancelable: true, view: window };
+    el.dispatchEvent(new MouseEvent("mouseover", opts));
+    el.dispatchEvent(new MouseEvent("mousedown", opts));
+    el.dispatchEvent(new MouseEvent("mouseup", opts));
+    el.click();
+  }
+  function userIdFromHref(href) {
+    if (!href) return null;
+    const m = href.match(/\/user\/profile\/([0-9a-zA-Z]+)/);
+    return m?.[1] ?? null;
+  }
+  function collectCommenters() {
+    const items = Array.from(document.querySelectorAll(".comment-item"));
+    const out = [];
+    const seen = /* @__PURE__ */ new Set();
+    for (const item of items) {
+      const link = item.querySelector('a[href*="/user/profile/"]');
+      const href = link?.getAttribute("href") ?? null;
+      const userId = link?.getAttribute("data-user-id") ?? userIdFromHref(href);
+      if (!userId || seen.has(userId)) continue;
+      seen.add(userId);
+      const nickname = textOf2(item.querySelector(".author .name, .author-wrapper .name"), 60);
+      const avatar = item.querySelector(".avatar img.avatar-item, .avatar img");
+      const content = textOf2(item.querySelector(".content"), 300);
+      out.push({
+        platformUserId: userId,
+        nickname,
+        profileHref: href ? new URL(href, location.href).href : `/user/profile/${userId}`,
+        avatarUrl: avatar?.getAttribute("src") ?? null,
+        commentSnippet: content
+      });
+    }
+    return out;
+  }
+  async function scrollComments(pauseMs) {
+    const list = document.querySelector(".comments-container, .comment-inner-container, .list-container");
+    if (list) {
+      list.scrollBy({ top: Math.min(list.clientHeight * 0.8, 700), behavior: "smooth" });
+    } else {
+      window.scrollBy({ top: Math.min(window.innerHeight * 0.8, 800), behavior: "smooth" });
+    }
+    await new Promise((r) => setTimeout(r, Math.max(300, pauseMs)));
+  }
+  function parseCount(text) {
+    const t = text.trim().replace(/,/g, "");
+    if (!t) return null;
+    if (t.endsWith("\u4E07")) return Math.round(parseFloat(t) * 1e4);
+    if (t.endsWith("\u4EBF")) return Math.round(parseFloat(t) * 1e8);
+    const n = Number(t.replace(/[^\d.]/g, ""));
+    return Number.isFinite(n) ? n : null;
+  }
+  function countByLabel(label) {
+    const nodes = Array.from(document.querySelectorAll(".user-interactions .clickable, .data-info .clickable"));
+    for (const node of nodes) {
+      const shows = node.querySelector(".shows")?.textContent ?? "";
+      const count = node.querySelector(".count")?.textContent ?? "";
+      if (shows.includes(label)) return parseCount(count);
+    }
+    return null;
+  }
+  function collectProfile(maxPosts) {
+    const nickname = textOf2(document.querySelector(".user-name, .user-nickname .user-name"), 60);
+    if (!nickname && !location.pathname.includes("/user/profile/")) return null;
+    const avatar = document.querySelector(".avatar img.user-image, .avatar img");
+    const bio = textOf2(document.querySelector(".user-desc, .desc, .user-content .user-desc"), 300);
+    const ipLocation = textOf2(document.querySelector(".user-IP"), 60).replace(/^IP属地[:：]\s*/, "");
+    const genderIcon = document.querySelector(".gender use")?.getAttribute("href") ?? "";
+    const genderHint = genderIcon.includes("#female") ? "female" : genderIcon.includes("#male") ? "male" : "unknown";
+    const posts = [];
+    const notes = Array.from(document.querySelectorAll("section.note-item"));
+    for (const note of notes.slice(0, maxPosts)) {
+      const link = note.querySelector('a[href*="/explore/"], a.cover');
+      const title = textOf2(note.querySelector(".footer .title span, .footer .title"), 120);
+      const excerpt = textOf2(note.querySelector(".footer .desc"), 200);
+      const hashtags = [];
+      for (const tag of Array.from(note.querySelectorAll(".footer .bottom .tag, .tag"))) {
+        const t = textOf2(tag, 30).replace(/^#/, "");
+        if (t) hashtags.push(t);
+      }
+      if (!title && !excerpt) continue;
+      posts.push({ noteHref: link?.getAttribute("href") ?? null, title, excerpt, hashtags: hashtags.slice(0, 8) });
+    }
+    const userId = userIdFromHref(location.pathname) ?? "";
+    return {
+      platformUserId: userId,
+      nickname,
+      profileHref: location.href,
+      avatarUrl: avatar?.getAttribute("src") ?? null,
+      bio,
+      ipLocation,
+      followers: countByLabel("\u7C89\u4E1D"),
+      following: countByLabel("\u5173\u6CE8"),
+      likesAndCollects: countByLabel("\u83B7\u8D5E"),
+      genderHint,
+      posts
+    };
+  }
+  async function followOnProfile(expectedName) {
+    const name = textOf2(document.querySelector(".user-name, .user-nickname .user-name"), 60);
+    if (name && expectedName && !name.includes(expectedName.slice(0, 12)) && !expectedName.includes(name.slice(0, 12))) {
+      return { outcome: "failed", failureReason: `\u6635\u79F0\u4E0D\u4E00\u81F4\uFF1A\u9875\u9762=${name} \u671F\u671B=${expectedName}` };
+    }
+    const btn = document.querySelector("button.follow-button, .xhs-user-follow-area button");
+    if (!btn) return { outcome: "failed", failureReason: "\u672A\u627E\u5230\u5173\u6CE8\u6309\u94AE" };
+    const followed = () => /已关注/.test(btn.textContent ?? "") || btn.classList.contains("followed");
+    if (followed()) return { outcome: "already" };
+    realClick(btn);
+    const start = Date.now();
+    while (Date.now() - start < 5e3) {
+      if (followed()) return { outcome: "confirmed" };
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    return { outcome: "unknown", failureReason: "\u5173\u6CE8\u540E\u672A\u89C2\u5BDF\u5230\u300C\u5DF2\u5173\u6CE8\u300D\u72B6\u6001" };
+  }
+  async function likeProfilePost(index) {
+    const wrappers = Array.from(document.querySelectorAll(".note-item .like-wrapper, .feeds-container .like-wrapper")).filter((el) => isVisible2(el));
+    const wrapper = wrappers[index];
+    if (!wrapper) return { outcome: "failed", failureReason: `\u4E3B\u9875\u4E0A\u627E\u4E0D\u5230\u7B2C ${index + 1} \u4E2A\u53EF\u70B9\u8D5E\u5E16\u5B50` };
+    const isLiked = (el) => {
+      const use = el.querySelector("use");
+      const ref = (use?.getAttribute("href") ?? use?.getAttribute("xlink:href") ?? "").toLowerCase();
+      if (ref.includes("liked") || ref.includes("like_fill")) return true;
+      if (ref.includes("like_b") || ref === "#like") return false;
+      return el.classList.contains("like-active") && ref.includes("liked");
+    };
+    if (isLiked(wrapper)) return { outcome: "already" };
+    const before = wrapper.querySelector(".count")?.textContent ?? "";
+    realClick(wrapper.querySelector("svg.like-icon") ?? wrapper);
+    const start = Date.now();
+    while (Date.now() - start < 4e3) {
+      const fresh = document.querySelectorAll(".note-item .like-wrapper")[index] ?? wrapper;
+      if (isLiked(fresh)) return { outcome: "confirmed" };
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    const after = wrapper.querySelector(".count")?.textContent ?? "";
+    return { outcome: "unknown", failureReason: `\u70B9\u8D5E\u540E\u672A\u89C2\u5BDF\u5230\u72B6\u6001\u53D8\u5316\uFF08\u8BA1\u6570 ${before} \u2192 ${after}\uFF09` };
+  }
+  function openProfile(href) {
+    if (!href) return { ok: false, reason: "\u4E3B\u9875\u94FE\u63A5\u4E3A\u7A7A" };
+    location.href = new URL(href, location.href).href;
+    return { ok: true };
+  }
+  function goBack() {
+    history.back();
   }
 
   // src/vision.ts
@@ -553,7 +722,7 @@
             break;
           }
           case "NAVIGATE_BACK":
-            sendResponse({ ok: closeNote() });
+            sendResponse({ ok: await closeNote() });
             break;
           case "SELECT_FOLDER":
             sendResponse({ ok: selectFavoriteFolder(msg.folder) });
@@ -573,6 +742,30 @@
           }
           case "PUBLISH_COMMENT":
             sendResponse(await publishComment(msg.draft));
+            break;
+          // ---- 线索挖掘 ----
+          case "LEAD_COLLECT_COMMENTERS":
+            sendResponse({ commenters: collectCommenters() });
+            break;
+          case "LEAD_SCROLL_COMMENTS":
+            await scrollComments(msg.pauseMs);
+            sendResponse({ ok: true });
+            break;
+          case "LEAD_COLLECT_PROFILE":
+            sendResponse({ profile: collectProfile(msg.maxPosts) });
+            break;
+          case "LEAD_OPEN_PROFILE":
+            sendResponse(openProfile(msg.href));
+            break;
+          case "LEAD_FOLLOW":
+            sendResponse(await followOnProfile(msg.nickname));
+            break;
+          case "LEAD_LIKE_POST":
+            sendResponse(await likeProfilePost(msg.index));
+            break;
+          case "LEAD_GO_BACK":
+            goBack();
+            sendResponse({ ok: true });
             break;
           default:
             sendResponse({ ok: false, error: `\u672A\u77E5\u6D88\u606F: ${msg.type}` });

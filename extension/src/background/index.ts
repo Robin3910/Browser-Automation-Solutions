@@ -14,8 +14,10 @@ import { IDBAuditStore } from '../shared/idb-audit';
 import { appendEvent, emptyState, getConfig, getState, saveState, type PersistedState } from '../shared/storage';
 import type { CollectCardsResponse, ExtMessage } from '../shared/messages';
 import { flush as flushOutbox, submit as submitReport, type ReportingConfig } from '../shared/reporter';
+import { handleLeadMessage, onLeadAlarm } from './lead';
 import { buildReport } from '../../../src/reporter/build';
 import type { ReportRunStatus } from '../../../src/reporter/schema';
+import { notifyTask } from '../shared/notifier';
 
 const store: AuditPort = new IDBAuditStore();
 const ALARM = 'xhs-step';
@@ -83,8 +85,7 @@ async function sendC<T = unknown>(state: PersistedState, tabId: number, msg: Ext
     const hint = reason.includes('Receiving end does not exist') || reason.includes('Could not establish connection')
       ? '未检测到内容脚本，请刷新小红书标签页后重试'
       : reason;
-    state.state = 'paused';
-    state.reason = `与页面通信失败：${hint}`;
+    await pauseWithNotify(state, `与页面通信失败：${hint}`);
     log(state, 'error', 'content', state.reason);
     await saveStepState(state);
     throw new Error(state.reason);
@@ -122,7 +123,7 @@ export async function step(): Promise<void> {
     const tab = await activeTab();
     if (!tab?.id) {
       log(state, 'warn', 'tab', '未找到小红书标签页，任务暂停');
-      state.state = 'paused'; state.reason = '请打开并停留在一个小红书标签页';
+      await pauseWithNotify(state, '请打开并停留在一个小红书标签页');
       await saveStepState(state);
       return;
     }
@@ -133,13 +134,15 @@ export async function step(): Promise<void> {
     const { state: pageState } = await sendC<{ state: string }>(state, tab.id, { type: 'DETECT_STATE' });
     if (pageState === 'captcha' || pageState === 'login') {
       log(state, 'warn', 'pause', `页面状态 ${pageState}，任务暂停等待人工处理`);
-      state.state = 'paused';
-      state.reason = pageState === 'captcha' ? '出现安全验证，请人工处理后恢复' : '登录失效，请手动登录后恢复';
+      await pauseWithNotify(state, pageState === 'captcha' ? '出现安全验证，请人工处理后恢复' : '登录失效，请手动登录后恢复');
       await saveStepState(state);
       return;
     }
     if (pageState !== 'feed' && pageState !== 'detail' && pageState !== 'author_page') {
-      log(state, 'warn', 'page', `未知页面状态 ${pageState}，本轮跳过`);
+      // 被导航到消息页/通知页等无关页面：主动返回信息流，而不是原地跳过（否则任务会卡在消息页）
+      log(state, 'warn', 'page', `未知页面状态 ${pageState}，返回信息流`);
+      await send(tab.id, { type: 'NAVIGATE_BACK' }).catch(() => undefined);
+      await saveStepState(state);
       return;
     }
 
@@ -231,6 +234,7 @@ export async function step(): Promise<void> {
         await saveStepState(state);
         await store.finishRun(state.runId, state.summary);
         await reportRun(state, config, 'finished');
+        await pushNotify(state, 'finished', `已扫描 ${state.summary.cardsScanned} 张卡片，达到配置数量`);
         return;
       }
       const result = await sendC<CollectCardsResponse>(state, tab.id, { type: 'COLLECT_CARDS' });
@@ -271,6 +275,7 @@ export async function step(): Promise<void> {
       await saveStepState(state);
       await store.finishRun(state.runId, state.summary);
       await reportRun(state, config, 'finished');
+      await pushNotify(state, 'finished', `已扫描 ${state.summary.cardsScanned} 张卡片，达到配置数量`);
       return;
     }
     await saveStepState(state);
@@ -301,7 +306,7 @@ export async function step(): Promise<void> {
     const ai = buildAI(config);
     if (!ai) {
       log(state, 'warn', 'ai', '未配置 API 密钥，阶段 2/3 无法判定');
-      state.state = 'paused'; state.reason = '请在 side panel 配置 API 密钥';
+      await pauseWithNotify(state, '请在 side panel 配置 API 密钥');
       await saveStepState(state);
       return;
     }
@@ -340,7 +345,7 @@ export async function step(): Promise<void> {
       await saveStepState(state);
     } catch (err) {
       if (err instanceof AIError && err.kind === 'rate_limit') {
-        state.state = 'paused'; state.reason = 'AI 触发限速或日限额';
+        await pauseWithNotify(state, 'AI 触发限速或日限额');
       }
       log(state, 'error', 'ai', `AI 判定失败：${(err as Error).message}`);
       await saveStepState(state);
@@ -386,8 +391,7 @@ export async function step(): Promise<void> {
     const reason = err instanceof Error ? err.message : String(err);
     const state = await getState().catch(() => null);
     if (state && state.state === 'running') {
-      state.state = 'paused';
-      state.reason = `执行异常：${reason}`;
+      await pauseWithNotify(state, `执行异常：${reason}`);
       log(state, 'error', 'run', state.reason);
       await saveStepState(state).catch(() => undefined);
     }
@@ -450,8 +454,7 @@ async function executeBatchInDetail(state: PersistedState, config: Awaited<Retur
         if (config.task.skipOnFailure) {
           log(state, 'warn', 'comment', '已开启「出错跳过」：跳过该帖子继续执行');
         } else {
-          state.state = 'paused';
-          state.reason = `自动评论失败：${r.reason ?? '未知原因'}，请人工检查后恢复`;
+          await pauseWithNotify(state, `自动评论失败：${r.reason ?? '未知原因'}，请人工检查后恢复`);
         }
       }
       continue;
@@ -498,7 +501,7 @@ async function executeBatchInDetail(state: PersistedState, config: Awaited<Retur
       if (config.task.skipOnFailure) {
         log(state, 'warn', 'action', `${action} 结果未知，已开启「出错跳过」：跳过该帖子继续`);
       } else {
-        state.state = 'paused'; state.reason = `${action} 结果不确定，请人工确认后恢复`;
+        await pauseWithNotify(state, `${action} 结果不确定，请人工确认后恢复`);
         log(state, 'warn', 'action', `${action} 结果未知，任务暂停`);
       }
     } else if (outcome === 'failed') {
@@ -578,6 +581,45 @@ async function flushReporting(): Promise<void> {
   await flushOutbox(rc);
 }
 
+/** 任务统计摘要（推送用） */
+function summaryForNotify(state: PersistedState): Record<string, number> {
+  const s = state.summary;
+  return {
+    扫描: s.cardsScanned, 判定: s.decisionsMade,
+    点赞: s.likeConfirmed, 收藏: s.favoriteConfirmed, 关注: s.followConfirmed,
+    评论: s.commentsPublished, 未知: s.actionsUnknown, 失败: s.actionsFailed,
+  };
+}
+
+/**
+ * 推送任务状态变化：完成 / 停止 / 卡住暂停 / 异常。
+ * 失败只记日志，绝不影响任务本身；同一运行同一原因只推一次。
+ */
+async function pushNotify(state: PersistedState, status: 'finished' | 'stopped' | 'paused' | 'error', reason?: string): Promise<void> {
+  try {
+    const config = await getConfig();
+    const result = await notifyTask(config, {
+      runId: state.runId,
+      taskLabel: '信息流互动任务',
+      status,
+      reason,
+      stats: summaryForNotify(state),
+      accountLabel: config.reporting.accountLabel || undefined,
+    });
+    if (result.ok) log(state, 'info', 'notify', '企业微信推送成功');
+    else if (!result.skipped) log(state, 'warn', 'notify', `企业微信推送失败：${result.error}`);
+  } catch (err) {
+    log(state, 'warn', 'notify', `企业微信推送出错：${(err as Error).message}`);
+  }
+}
+
+/** 设为暂停并推送通知（所有"卡住"路径统一走这里） */
+async function pauseWithNotify(state: PersistedState, reason: string): Promise<void> {
+  state.state = 'paused';
+  state.reason = reason;
+  await pushNotify(state, 'paused', reason);
+}
+
 /** 在作者主页时优先处理待关注任务 */
 async function handlePendingFollow(state: PersistedState, tabId: number): Promise<boolean> {
   if (!state.pendingFollow) return false;
@@ -590,7 +632,7 @@ async function handlePendingFollow(state: PersistedState, tabId: number): Promis
   }
   if (result.outcome === 'unknown') {
     state.summary.actionsUnknown += 1;
-    state.state = 'paused'; state.reason = '关注结果不确定，请人工确认后恢复';
+    await pauseWithNotify(state, '关注结果不确定，请人工确认后恢复');
   }
   state.pendingFollow = undefined;
   // 返回信息流
@@ -608,6 +650,7 @@ chrome.runtime.onInstalled.addListener(() => {
 
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === ALARM) void step();
+  onLeadAlarm(alarm);
 });
 
 chrome.runtime.onStartup.addListener(() => {
@@ -635,6 +678,21 @@ chrome.runtime.onMessage.addListener((msg: ExtMessage, _sender, sendResponse) =>
         case 'GET_CONFIG':
           sendResponse(await getConfig());
           break;
+        case 'LIST_ACCOUNTS': {
+          // 从管理后台拉取已有账号列表，侧边栏只需选择当前账号
+          const config = await getConfig();
+          try {
+            const response = await fetch(`${config.reporting.endpoint.replace(/\/$/, '')}/api/v1/accounts`, {
+              headers: { Authorization: `Bearer ${config.reporting.token}` },
+            });
+            if (!response.ok) { sendResponse({ ok: false, error: `HTTP ${response.status}`, accounts: [] }); break; }
+            const data = (await response.json()) as { items?: Array<{ id: string; label: string }> };
+            sendResponse({ ok: true, accounts: (data.items ?? []).map((a) => ({ id: String(a.id), label: String(a.label) })) });
+          } catch (err) {
+            sendResponse({ ok: false, error: (err as Error).message, accounts: [] });
+          }
+          break;
+        }
         case 'SET_CONFIG': {
           const config = await getConfig();
           const patch = msg.config as Partial<AppConfig>;
@@ -719,6 +777,7 @@ chrome.runtime.onMessage.addListener((msg: ExtMessage, _sender, sendResponse) =>
             await saveState(state);
             await store.finishRun(state.runId, state.summary);
             await reportRun(state, await getConfig(), 'stopped');
+            await pushNotify(state, 'stopped', '用户手动停止');
           }
           sendResponse({ ok: true });
           break;
@@ -733,12 +792,25 @@ chrome.runtime.onMessage.addListener((msg: ExtMessage, _sender, sendResponse) =>
         case 'EXPORT_AUDIT':
           sendResponse({ json: await (store as IDBAuditStore).exportJson() });
           break;
+        case 'NOTIFY_TEST': {
+          const config = await getConfig();
+          if (!config.notify.webhookUrl) { sendResponse({ ok: false, error: '请先填写 webhook 地址' }); break; }
+          const result = await notifyTask(config, {
+            runId: `test-${Date.now()}`, taskLabel: '测试消息', status: 'finished',
+            reason: '这是一条测试推送，收到说明 webhook 配置正确', stats: { 测试: 'OK' },
+            accountLabel: config.reporting.accountLabel || undefined,
+          });
+          sendResponse(result);
+          break;
+        }
         case 'TICK':
           await step();
           sendResponse({ ok: true });
           break;
-        default:
-          sendResponse({ ok: false });
+        default: {
+          const handled = await handleLeadMessage(msg, sendResponse);
+          if (!handled) sendResponse({ ok: false });
+        }
       }
     } catch (err) {
       sendResponse({ ok: false, error: (err as Error).message });

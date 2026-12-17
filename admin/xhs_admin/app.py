@@ -15,6 +15,7 @@ from . import __version__
 from .config import Settings
 from .db import Database, hash_token
 from .schemas import RunReport, utc_now_iso
+from .lead_schemas import LeadReport
 
 COOKIE_NAME = "xhs_admin_session"
 STATIC_DIR = Path(__file__).parent / "static"
@@ -63,6 +64,12 @@ class BearerAuth:
         row = self._row(request)
         if row is None or row["role"] != "admin":
             raise HTTPException(status_code=401, detail="需要管理员权限")
+        return row
+
+    def any_role(self, request: Request):
+        row = self._row(request)
+        if row is None:
+            raise HTTPException(status_code=401, detail="无效的 token")
         return row
 
 
@@ -121,14 +128,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(
                 status_code=422, detail=err.errors(include_url=False, include_context=False)
             ) from err
-        if token["account_id"] and token["account_id"] != report.account.accountId:
-            raise HTTPException(status_code=403, detail="token 只能上报绑定的账号数据")
         result = db.record_report(report, payload_size=len(raw))
         return result
 
     @app.get("/api/v1/me")
-    def me(token=Depends(auth.agent)):
+    def me(token=Depends(auth.any_role)):
         return {"role": token["role"], "accountId": token["account_id"], "label": token["label"]}
+
+    # ---------- 线索上报 ----------
+
+    @app.post("/api/v1/leads/reports")
+    async def post_lead_report(request: Request, token=Depends(auth.agent)):
+        raw = await request.body()
+        try:
+            report = LeadReport.model_validate_json(raw)
+        except ValidationError as err:
+            raise HTTPException(
+                status_code=422, detail=err.errors(include_url=False, include_context=False)
+            ) from err
+        return db.record_lead_report(report, payload_size=len(raw))
 
     # ---------- 查询 ----------
 
@@ -190,7 +208,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"items": db.stats_daily(account=account, date_from=dateFrom, date_to=dateTo)}
 
     @app.get("/api/v1/accounts")
-    def accounts(_=Depends(auth.admin)):
+    def accounts(token=Depends(auth.any_role)):
         return {"items": db.list_accounts()}
 
     @app.get("/api/v1/export.csv")
@@ -216,8 +234,70 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             headers={"Content-Disposition": "attachment; filename=actions.csv"},
         )
 
-    # ---------- 管理页面 ----------
+    # ---------- 线索查询 ----------
 
+    @app.get("/api/v1/leads")
+    def leads(
+        decision: str | None = None,
+        status: str | None = None,
+        account: str | None = None,
+        followed: str | None = None,
+        q: str | None = None,
+        dateFrom: str | None = None,
+        dateTo: str | None = None,
+        page: int = 1,
+        pageSize: int = Query(default=50, ge=1, le=200),
+        _=Depends(auth.admin),
+    ):
+        return db.list_leads(
+            decision=decision, status=status, account=account, followed=followed, q=q,
+            date_from=dateFrom, date_to=dateTo, page=page, page_size=pageSize,
+        )
+
+    @app.get("/api/v1/leads/stats")
+    def lead_stats(_=Depends(auth.admin)):
+        return db.lead_stats()
+
+    @app.get("/api/v1/leads/export.csv")
+    def leads_export(
+        decision: str | None = None,
+        followed: str | None = None,
+        _=Depends(auth.admin),
+    ):
+        data = db.list_leads(decision=decision, followed=followed, page=1, page_size=200)
+        lines = ["nickname,platform_user_id,decision,score,is_ib,customer_type,age_band,gender_band,followed,liked_count,status,profile_href,last_seen_at"]
+        for item in data["items"]:
+            safe = lambda v: str(v if v is not None else "").replace(",", "；").replace("\n", " ")
+            lines.append(",".join([
+                safe(item["nickname"]), safe(item["platform_user_id"]), safe(item["decision"]),
+                safe(item["score"]), safe(item["is_ib"]), safe(item["customer_type"]),
+                safe(item["age_band"]), safe(item["gender_band"]), safe(item["followed"]),
+                safe(item["liked_count"]), safe(item["status"]), safe(item["profile_href"]),
+                safe(item["last_seen_at"]),
+            ]))
+        return Response(
+            "\n".join(lines),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": "attachment; filename=leads.csv"},
+        )
+
+    @app.get("/api/v1/leads/{lead_id}")
+    def lead_detail(lead_id: int, _=Depends(auth.admin)):
+        item = db.get_lead(lead_id)
+        if item is None:
+            raise HTTPException(status_code=404, detail="线索不存在")
+        return item
+
+    @app.patch("/api/v1/leads/{lead_id}")
+    async def lead_update(lead_id: int, request: Request, _=Depends(auth.admin)):
+        body = await request.json()
+        status = body.get("status") if isinstance(body, dict) else None
+        note = body.get("note") if isinstance(body, dict) else None
+        if not db.update_lead(lead_id, status=status, note=note):
+            raise HTTPException(status_code=400, detail="没有可更新的字段或状态不合法")
+        return {"ok": True}
+
+    # ---------- 管理页面 ----------
     @app.get("/", response_class=HTMLResponse)
     def index(request: Request):
         if db.conn.execute(

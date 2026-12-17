@@ -4079,12 +4079,38 @@ var xhsExtBackground = (() => {
     dailyLimit: external_exports.number().int().min(0),
     cooldownMs: external_exports.number().int().min(0)
   });
+  var LeadMiningSchema = external_exports.object({
+    enabled: external_exports.boolean().default(true),
+    /** 命中多少个目标客户后结束（与评论扫描上限任一达到即结束） */
+    maxTargetsPerRun: external_exports.number().int().min(1).max(500).default(10),
+    /** 最多扫描多少条评论 */
+    maxCommentsScan: external_exports.number().int().min(1).max(5e3).default(200),
+    /** 最多打开多少个主页（保护上限） */
+    maxProfilesPerRun: external_exports.number().int().min(1).max(2e3).default(100),
+    /** 每个主页分析几篇帖子 */
+    profilePostsToAnalyze: external_exports.number().int().min(1).max(30).default(6),
+    /** 目标客户分数线（0-100） */
+    targetScore: external_exports.number().int().min(0).max(100).default(70),
+    /** 观察档下限（低于此分淘汰） */
+    maybeScore: external_exports.number().int().min(0).max(100).default(40),
+    /** 最低年龄：只有明确低于该年龄的证据才淘汰 */
+    minAge: external_exports.number().int().min(0).max(100).default(20),
+    /** 是否保存淘汰线索（默认只存目标/观察） */
+    saveRejected: external_exports.boolean().default(false),
+    /** 命中即淘汰的关键词（IB/经纪/返佣等） */
+    excludeKeywords: external_exports.array(external_exports.string()).default(["IB", "\u8FD4\u4F63", "\u62DB\u5546", "\u5F00\u6237", "\u5165\u91D1", "\u4EE3\u7406", "\u7ECF\u7EAA\u4EBA", "\u5E73\u53F0\u5546"]),
+    /** 每个目标点赞几篇帖子 */
+    likePostsPerTarget: external_exports.number().int().min(0).max(10).default(2),
+    /** 判定为目标后是否自动关注 */
+    followTargets: external_exports.boolean().default(true),
+    /** 判定为目标后是否自动点赞其帖子 */
+    likeTargets: external_exports.boolean().default(true),
+    /** 滚动评论区时的停顿 */
+    commentScrollPauseMs: external_exports.number().int().min(300).default(1500)
+  }).default({});
   var ConfigSchema = external_exports.object({
     browser: external_exports.object({
-      /** launch = Playwright 持久化 profile；cdp = 接入已开放调试端口的浏览器 */
-      mode: external_exports.enum(["launch", "cdp"]).default("launch"),
       userDataDir: external_exports.string().default(".profile"),
-      cdpUrl: external_exports.string().default("http://127.0.0.1:9222"),
       headless: external_exports.boolean().default(false)
     }).default({}),
     task: external_exports.object({
@@ -4167,8 +4193,9 @@ var xhsExtBackground = (() => {
       /** 保留最近 N 次任务的 trace/截图（方案 6） */
       keepRuns: external_exports.number().int().min(1).default(3)
     }).default({}),
+    leadMining: LeadMiningSchema,
     reporting: external_exports.object({
-      /** 管理后台地址；留空则不上报 */
+      /** 管理后台地址；留空则不上报（扩展端会在 storage 里填入写死的默认值） */
       endpoint: external_exports.string().default(""),
       /** 上报 token（建议用环境变量传入） */
       token: external_exports.string().default(""),
@@ -4179,6 +4206,16 @@ var xhsExtBackground = (() => {
       timeoutMs: external_exports.number().int().min(500).default(1e4),
       /** outbox 文件（相对 dataDir） */
       outboxFile: external_exports.string().default("report-outbox.json")
+    }).default({}),
+    /** 企业微信机器人推送：任务完成 / 卡住暂停时通知 */
+    notify: external_exports.object({
+      enabled: external_exports.boolean().default(true),
+      /** 企业微信机器人 webhook 地址；留空则不推送 */
+      webhookUrl: external_exports.string().default(""),
+      /** 任务正常结束时推送 */
+      onFinished: external_exports.boolean().default(true),
+      /** 任务暂停/异常卡住时推送 */
+      onPaused: external_exports.boolean().default(true)
     }).default({})
   });
   var DEFAULT_CONFIG = ConfigSchema.parse({
@@ -4187,7 +4224,7 @@ var xhsExtBackground = (() => {
   function configTemplate() {
     return JSON.stringify(
       {
-        browser: { mode: "launch", userDataDir: ".profile", cdpUrl: "http://127.0.0.1:9222", headless: false },
+        browser: { userDataDir: ".profile", headless: false },
         task: {
           stage: 3,
           interestTopics: ["AI \u5DE5\u5177", "\u6548\u7387\u5DE5\u5177", "\u8BFB\u4E66\u7B14\u8BB0"],
@@ -4227,6 +4264,22 @@ var xhsExtBackground = (() => {
         },
         server: { port: 3123 },
         dirs: { dataDir: "data", artifactsDir: "artifacts", keepRuns: 3 },
+        leadMining: {
+          enabled: true,
+          maxTargetsPerRun: 10,
+          maxCommentsScan: 200,
+          maxProfilesPerRun: 100,
+          profilePostsToAnalyze: 6,
+          targetScore: 70,
+          maybeScore: 40,
+          minAge: 20,
+          saveRejected: false,
+          excludeKeywords: ["IB", "\u8FD4\u4F63", "\u62DB\u5546", "\u5F00\u6237", "\u5165\u91D1", "\u4EE3\u7406", "\u7ECF\u7EAA\u4EBA", "\u5E73\u53F0\u5546"],
+          likePostsPerTarget: 2,
+          followTargets: true,
+          likeTargets: true,
+          commentScrollPauseMs: 1500
+        },
         reporting: {
           endpoint: "",
           token: "",
@@ -4236,6 +4289,12 @@ var xhsExtBackground = (() => {
           deviceName: "",
           timeoutMs: 1e4,
           outboxFile: "report-outbox.json"
+        },
+        notify: {
+          enabled: true,
+          webhookUrl: "",
+          onFinished: true,
+          onPaused: true
         }
       },
       null,
@@ -4395,9 +4454,9 @@ var xhsExtBackground = (() => {
 
   // src/policy.ts
   var PolicyEngine = class {
-    constructor(config, store2, now = Date.now) {
+    constructor(config, store3, now = Date.now) {
       this.config = config;
-      this.store = store2;
+      this.store = store3;
       this.now = now;
     }
     config;
@@ -4640,17 +4699,17 @@ var xhsExtBackground = (() => {
       req.onerror = () => reject(req.error);
     });
   }
-  function tx(store2, mode, fn) {
+  function tx(store3, mode, fn) {
     return openDB().then((db) => new Promise((resolve, reject) => {
-      const transaction = db.transaction(store2, mode);
-      const request = fn(transaction.objectStore(store2));
+      const transaction = db.transaction(store3, mode);
+      const request = fn(transaction.objectStore(store3));
       request.onsuccess = () => resolve(request.result);
       request.onerror = () => reject(request.error);
       transaction.oncomplete = () => db.close();
     }));
   }
-  function txAll(store2, fn) {
-    return tx(store2, "readonly", fn);
+  function txAll(store3, fn) {
+    return tx(store3, "readonly", fn);
   }
   var IDBAuditStore = class {
     countActionsToday(action) {
@@ -4801,11 +4860,18 @@ var xhsExtBackground = (() => {
     }
   };
 
+  // extension/src/shared/reporting-defaults.ts
+  var REPORT_ENDPOINT = "http://43.134.65.106:3130";
+  var REPORT_AGENT_TOKEN = "AyvoCTimfi3B8b1Ta5V7C3fLGF3qn913Wh8hCjiEQVI";
+  var DEFAULT_ACCOUNT_ID = "acc-01";
+  var DEFAULT_ACCOUNT_LABEL = "GTC1\u53F7";
+
   // extension/src/shared/storage.ts
   var CONFIG_KEY = "config";
   var STATE_KEY = "runtimeState";
   var EXT_DEFAULT_TOPICS = ["\u5927\u9EC4", "EA", "\u9EC4\u91D1", "\u5916\u6C47", "MT5", "MT4", "\u6C83\u4EC0", "\u9E70\u6D3E", "\u9E3D\u6D3E", "\u7F8E\u8054\u50A8", "FOMC", "\u8BAE\u606F\u4F1A\u8BAE\u52A0\u606F\u964D\u606F", "\u5916\u6C47IB"];
   var OLD_DEFAULT_TOPICS = ["AI \u5DE5\u5177", "\u6548\u7387\u5DE5\u5177", "\u8BFB\u4E66\u7B14\u8BB0"];
+  var EXT_DEFAULT_WECOM_WEBHOOK = "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=2dd34687-7c3d-4fa9-a7aa-99043df32328";
   async function getConfig() {
     const result = await chrome.storage.local.get(CONFIG_KEY);
     if (!result[CONFIG_KEY]) {
@@ -4816,11 +4882,28 @@ var xhsExtBackground = (() => {
       defaults.ai.model = "deepseek-v4-flash";
       defaults.ai.apiKeyEnv = "DEEPSEEK_API_KEY";
       defaults.ai.extraBody = { thinking: { type: "disabled" } };
+      defaults.notify.webhookUrl = EXT_DEFAULT_WECOM_WEBHOOK;
+      defaults.reporting.endpoint = REPORT_ENDPOINT;
+      defaults.reporting.token = REPORT_AGENT_TOKEN;
+      defaults.reporting.accountId = DEFAULT_ACCOUNT_ID;
+      defaults.reporting.accountLabel = DEFAULT_ACCOUNT_LABEL;
       await chrome.storage.local.set({ [CONFIG_KEY]: defaults });
       return defaults;
     }
     const config = ConfigSchema.parse(result[CONFIG_KEY]);
     let migrated = false;
+    if (!config.reporting.endpoint) {
+      config.reporting.endpoint = REPORT_ENDPOINT;
+      migrated = true;
+    }
+    if (!config.reporting.token) {
+      config.reporting.token = REPORT_AGENT_TOKEN;
+      migrated = true;
+    }
+    if (config.notify.webhookUrl === "" && result[CONFIG_KEY]?.notify?.webhookUrl === void 0) {
+      config.notify.webhookUrl = EXT_DEFAULT_WECOM_WEBHOOK;
+      migrated = true;
+    }
     const curRisk = JSON.stringify(config.task.blockingRiskFlags);
     if (curRisk === JSON.stringify(["suspected_ad", "sensitive", "insufficient_info", "duplicate"]) || curRisk === JSON.stringify(["suspected_ad", "sensitive", "duplicate"])) {
       config.task.blockingRiskFlags = [];
@@ -4975,6 +5058,1028 @@ var xhsExtBackground = (() => {
     return { sent, failed };
   }
 
+  // src/lead/ai.ts
+  var LeadDecisionSchema = external_exports.object({
+    customer_type: external_exports.enum(["retail_trader", "tech_provider", "ib_agent", "broker_staff", "marketing", "unknown"]),
+    is_ib_or_broker: external_exports.boolean(),
+    ib_evidence: external_exports.array(external_exports.string()).default([]),
+    age_band: external_exports.enum(["<20", "20-29", "30-39", "40+", "unknown"]),
+    age_confidence: external_exports.number().min(0).max(1).default(0),
+    gender_band: external_exports.enum(["male", "female", "unknown"]),
+    trader_signals: external_exports.array(external_exports.string()).default([]),
+    lifestyle_signals: external_exports.array(external_exports.string()).default([]),
+    qualification_score: external_exports.number().min(0).max(100),
+    decision: external_exports.enum(["target", "maybe", "reject"]),
+    reasons: external_exports.array(external_exports.string()).default([])
+  });
+  var SYSTEM_PROMPT2 = `\u4F60\u662F\u5C0F\u7EA2\u4E66\u7528\u6237\u753B\u50CF\u7B5B\u9009\u52A9\u624B\uFF0C\u5E2E\u52A9\u8BC6\u522B\u300C\u4EA4\u6613\u7C7B\u76EE\u6807\u5BA2\u6237\u300D\u3002
+\u80CC\u666F\uFF1A\u5BA2\u6237\u662F\u505A\u9EC4\u91D1/\u5916\u6C47\u4EA4\u6613\u7684\u6563\u6237\uFF0C\u4EE5\u53CA\u63D0\u4F9B EA\u3001\u7B56\u7565\u3001\u6280\u672F\u670D\u52A1\u7684\u673A\u6784\u670D\u52A1\u5546\uFF1B
+\u4ED6\u4EEC\u81EA\u5DF1\u901A\u5E38\u4E5F\u505A\u4EA4\u6613\u3002\u5916\u6C47 IB\u3001\u7ECF\u7EAA\u3001\u4EE3\u7406\u3001\u8FD4\u4F63\u3001\u62DB\u5546\u5F00\u6237\u7684\u4EBA\u662F\u7ADE\u4E89\u5BF9\u624B\u6216\u6E20\u9053\uFF0C\u4E0D\u662F\u5BA2\u6237\u3002
+
+\u53EA\u8F93\u51FA\u4E00\u4E2A JSON \u5BF9\u8C61\uFF0C\u4E0D\u8981\u8F93\u51FA\u4EFB\u4F55\u5176\u4ED6\u6587\u672C\u3002\u5B57\u6BB5\uFF1A
+{
+  "customer_type": "retail_trader" | "tech_provider" | "ib_agent" | "broker_staff" | "marketing" | "unknown",
+  "is_ib_or_broker": boolean\uFF08\u662F\u5426\u4E3A\u5916\u6C47 IB/\u7ECF\u7EAA/\u4EE3\u7406/\u8FD4\u4F63/\u62DB\u5546\u5F00\u6237\uFF09,
+  "ib_evidence": \u5B57\u7B26\u4E32\u6570\u7EC4\uFF08\u5224\u5B9A\u4E3A IB \u7684\u8BC1\u636E\u539F\u6587\u7247\u6BB5\uFF09,
+  "age_band": "<20" | "20-29" | "30-39" | "40+" | "unknown",
+  "age_confidence": 0-1\uFF08\u5BF9\u5E74\u9F84\u5224\u65AD\u7684\u7F6E\u4FE1\u5EA6\uFF09,
+  "gender_band": "male" | "female" | "unknown",
+  "trader_signals": \u5B57\u7B26\u4E32\u6570\u7EC4\uFF08\u6652\u5355\u3001EA\u3001MT4/MT5\u3001\u884C\u60C5\u590D\u76D8\u3001\u6307\u6807\u3001\u7B56\u7565\u3001\u4EA4\u6613\u76F8\u5173\u8BC1\u636E\uFF09,
+  "lifestyle_signals": \u5B57\u7B26\u4E32\u6570\u7EC4\uFF08\u751F\u6D3B\u65E5\u5E38\u3001\u5065\u8EAB\u3001\u5496\u5561\u3001\u65C5\u884C\u7B49\u771F\u5B9E\u4E2A\u4EBA\u75D5\u8FF9\uFF09,
+  "qualification_score": 0-100\uFF08\u7EFC\u5408\u5BA2\u6237\u8D44\u683C\u5206\uFF09,
+  "decision": "target" | "maybe" | "reject",
+  "reasons": \u5B57\u7B26\u4E32\u6570\u7EC4\uFF08\u7B80\u77ED\u4E2D\u6587\u7406\u7531\uFF09
+}
+\u8BC4\u5206\u53C2\u8003\uFF1A
+- \u5185\u5BB9\u4E0E EA/\u4EA4\u6613/\u884C\u60C5/\u7406\u8D22\u76F8\u5173\uFF1A\u9AD8
+- \u6652\u8BA2\u5355\u3001\u4EA4\u6613\u622A\u56FE\u3001MT4/MT5\u3001EA\u3001\u6307\u6807\u3001\u590D\u76D8\uFF1A\u9AD8
+- \u6709\u751F\u6D3B\u65E5\u5E38\u3001\u50CF\u771F\u5B9E\u4E2A\u4EBA\u7528\u6237\uFF1A\u52A0\u5206
+- \u673A\u6784\u670D\u52A1\u5546\uFF08\u505A EA/\u7B56\u7565/\u6258\u7BA1\uFF09\uFF1A\u52A0\u5206
+- IB/\u7ECF\u7EAA/\u8FD4\u4F63/\u62DB\u5546\uFF1Ais_ib_or_broker=true\uFF0C\u4F4E\u5206
+- \u8425\u9500\u53F7/\u5E7F\u544A/\u7EAF\u642C\u8FD0\uFF1A\u4F4E\u5206
+- \u5E74\u9F84\u53EA\u80FD\u4ECE\u660E\u786E\u8BC1\u636E\u63A8\u65AD\uFF08\u81EA\u6211\u4ECB\u7ECD\u3001\u5E16\u5B50\u5185\u5BB9\uFF09\uFF0C\u4FE1\u606F\u4E0D\u8DB3\u65F6\u5FC5\u987B\u7ED9 "unknown" \u4E14 age_confidence \u4F4E\uFF1B
+  \u4E0D\u8981\u56E0\u4E3A\u5E74\u8F7B\u5316\u7684\u8868\u8FBE\u5C31\u731C <20\u3002
+\u6027\u522B\u540C\u6837\u53EA\u4ECE\u660E\u786E\u8BC1\u636E\u63A8\u65AD\uFF0C\u5426\u5219 "unknown"\u3002`;
+  function buildLeadPrompt(profile, comment, postsToAnalyze) {
+    const posts = profile.posts.slice(0, postsToAnalyze).map((p, i) => {
+      const tags = p.hashtags.length ? ` \u8BDD\u9898\uFF1A${p.hashtags.join(" ")}` : "";
+      return `${i + 1}. \u6807\u9898\uFF1A${p.title || "\uFF08\u65E0\uFF09"}${tags}
+   \u6458\u8981\uFF1A${p.excerpt || "\uFF08\u65E0\uFF09"}`;
+    });
+    return [
+      `\u76EE\u6807\u7528\u6237\u5174\u8DA3\uFF1A\u4EA4\u6613\u3001\u5916\u6C47\u3001\u9EC4\u91D1\u3001EA\u3001\u7B56\u7565\u3001\u884C\u60C5`,
+      "",
+      `\u6635\u79F0\uFF1A${profile.nickname || "\uFF08\u672A\u77E5\uFF09"}`,
+      `\u7B80\u4ECB\uFF1A${profile.bio || "\uFF08\u65E0\uFF09"}`,
+      `IP\u5C5E\u5730\uFF1A${profile.ipLocation || "\uFF08\u672A\u77E5\uFF09"}`,
+      `\u7C89\u4E1D\uFF1A${profile.followers ?? "\u672A\u77E5"} \u5173\u6CE8\uFF1A${profile.following ?? "\u672A\u77E5"} \u83B7\u8D5E\u4E0E\u6536\u85CF\uFF1A${profile.likesAndCollects ?? "\u672A\u77E5"}`,
+      "",
+      `\u8FD1\u671F\u5E16\u5B50\uFF08\u6700\u591A ${postsToAnalyze} \u7BC7\uFF09\uFF1A`,
+      posts.length ? posts.join("\n") : "\uFF08\u65E0\uFF09",
+      "",
+      `TA \u5728\u8BE5\u5E16\u5B50\u4E0B\u7684\u8BC4\u8BBA\uFF1A${comment.commentSnippet || "\uFF08\u65E0\uFF09"}`
+    ].join("\n");
+  }
+  var LeadAIError = class extends Error {
+    constructor(message, kind) {
+      super(message);
+      this.kind = kind;
+    }
+    kind;
+  };
+  var LeadAIClient = class {
+    constructor(opts) {
+      this.opts = opts;
+    }
+    opts;
+    async judge(profile, comment, postsToAnalyze) {
+      const body = {
+        model: this.opts.model,
+        response_format: { type: "json_object" },
+        messages: [
+          { role: "system", content: SYSTEM_PROMPT2 },
+          { role: "user", content: buildLeadPrompt(profile, comment, postsToAnalyze) }
+        ],
+        ...this.opts.extraBody
+      };
+      if (this.opts.sendTemperature !== false) body.temperature = 0.2;
+      let lastError = null;
+      for (let attempt = 0; attempt <= this.opts.maxRetries; attempt += 1) {
+        try {
+          const text = await this.requestOnce(body);
+          return this.parse(text);
+        } catch (err) {
+          lastError = err;
+          if (err instanceof LeadAIError && err.kind === "rate_limit") throw err;
+          if (attempt < this.opts.maxRetries) {
+            await new Promise((r) => setTimeout(r, 1e3 * 2 ** attempt));
+          }
+        }
+      }
+      throw lastError ?? new LeadAIError("AI \u8BF7\u6C42\u5931\u8D25", "network");
+    }
+    async requestOnce(body) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), this.opts.timeoutMs);
+      try {
+        const res = await fetch(`${this.opts.baseUrl.replace(/\/$/, "")}/chat/completions`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${this.opts.apiKey}` },
+          body: JSON.stringify(body),
+          signal: controller.signal
+        });
+        if (res.status === 429) throw new LeadAIError("AI API \u9650\u901F", "rate_limit");
+        if (!res.ok) {
+          const detail = await res.text().catch(() => "");
+          throw new LeadAIError(`AI API ${res.status}: ${detail.slice(0, 300)}`, "api");
+        }
+        const json = await res.json();
+        const content = json.choices?.[0]?.message?.content;
+        if (!content) throw new LeadAIError("AI \u8FD4\u56DE\u5185\u5BB9\u4E3A\u7A7A", "invalid_output");
+        return content;
+      } catch (err) {
+        if (err instanceof LeadAIError) throw err;
+        if (err.name === "AbortError") {
+          throw new LeadAIError(`AI \u8BF7\u6C42\u8D85\u65F6\uFF08${this.opts.timeoutMs}ms\uFF09`, "network");
+        }
+        throw new LeadAIError(`AI \u7F51\u7EDC\u9519\u8BEF: ${err.message}`, "network");
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    parse(text) {
+      const cleaned = text.trim().replace(/^```(?:json)?\s*/i, "").replace(/```\s*$/, "");
+      let raw;
+      try {
+        raw = JSON.parse(cleaned);
+      } catch {
+        throw new LeadAIError("AI \u8F93\u51FA\u4E0D\u662F\u5408\u6CD5 JSON", "invalid_output");
+      }
+      const parsed = LeadDecisionSchema.safeParse(raw);
+      if (!parsed.success) {
+        throw new LeadAIError(
+          `AI \u8F93\u51FA\u4E0D\u7B26\u5408\u534F\u8BAE: ${parsed.error.issues.map((i) => i.path.join(".")).join(", ")}`,
+          "invalid_output"
+        );
+      }
+      return parsed.data;
+    }
+  };
+
+  // src/lead/policy.ts
+  function prefilterProfile(profile, excludeKeywords) {
+    const haystack = [
+      profile.nickname,
+      profile.bio,
+      ...profile.posts.map((p) => `${p.title} ${p.excerpt} ${p.hashtags.join(" ")}`)
+    ].join("\n").toLowerCase();
+    for (const keyword of excludeKeywords) {
+      const needle = keyword.trim().toLowerCase();
+      if (needle && haystack.includes(needle)) {
+        return { reject: true, reason: `\u7B80\u4ECB\u6216\u5185\u5BB9\u547D\u4E2D\u6392\u9664\u8BCD\u300C${keyword}\u300D` };
+      }
+    }
+    return { reject: false };
+  }
+  function underageEvidence(decision, minAge) {
+    if (minAge <= 18) return null;
+    if (decision.age_band !== "<20") return null;
+    if (decision.age_confidence < 0.5) return null;
+    return `\u5E74\u9F84\u8BC1\u636E\u663E\u793A\u4F4E\u4E8E ${minAge} \u5C81\uFF08\u7F6E\u4FE1 ${decision.age_confidence.toFixed(2)}\uFF09`;
+  }
+  function scoreLead(decision, config) {
+    const reasons = [...decision.reasons];
+    const underage = underageEvidence(decision, config.minAge);
+    if (decision.is_ib_or_broker || decision.customer_type === "ib_agent") {
+      return {
+        score: 0,
+        decision: "reject",
+        reasons: [...reasons, "IB/\u7ECF\u7EAA/\u4EE3\u7406\u8EAB\u4EFD", ...decision.ib_evidence],
+        hardReject: true
+      };
+    }
+    if (underage) {
+      return { score: 0, decision: "reject", reasons: [...reasons, underage], hardReject: true };
+    }
+    let score = Math.max(0, Math.min(100, decision.qualification_score));
+    if (decision.gender_band === "male") {
+      score += 5;
+      reasons.push("\u7537\u6027\u6743\u91CD +5");
+    }
+    if (decision.customer_type === "tech_provider") {
+      score += 10;
+      reasons.push("\u673A\u6784/\u6280\u672F\u670D\u52A1\u5546 +10");
+    }
+    if (decision.customer_type === "marketing") {
+      score -= 20;
+      reasons.push("\u7591\u4F3C\u8425\u9500\u53F7 -20");
+    }
+    score = Math.max(0, Math.min(100, Math.round(score)));
+    const finalDecision = score >= config.targetScore ? "target" : score >= config.maybeScore ? "maybe" : "reject";
+    return { score, decision: finalDecision, reasons, hardReject: false };
+  }
+
+  // extension/src/shared/lead-store.ts
+  var DB_NAME2 = "xhs-lead-mining";
+  var DB_VERSION2 = 1;
+  function openDB2() {
+    return new Promise((resolve, reject) => {
+      const req = indexedDB.open(DB_NAME2, DB_VERSION2);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains("leads")) {
+          db.createObjectStore("leads", { keyPath: "key" }).createIndex("decision", "decision");
+        }
+        if (!db.objectStoreNames.contains("lead_actions")) {
+          db.createObjectStore("lead_actions", { keyPath: "id", autoIncrement: true }).createIndex("leadKey", "leadKey");
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+  }
+  function tx2(store3, mode, fn) {
+    return openDB2().then((db) => new Promise((resolve, reject) => {
+      const transaction = db.transaction(store3, mode);
+      const request = fn(transaction.objectStore(store3));
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+      transaction.oncomplete = () => db.close();
+    }));
+  }
+  var LeadStore = class {
+    async get(key) {
+      const row = await tx2("leads", "readonly", (s) => s.get(key));
+      return row ?? null;
+    }
+    /** 已存在则合并（保留首次创建时间与已完成的互动标记） */
+    async upsert(record) {
+      const existing = await this.get(record.key);
+      const merged = existing ? {
+        ...record,
+        createdAt: existing.createdAt,
+        followed: existing.followed || record.followed,
+        likedCount: Math.max(existing.likedCount, record.likedCount),
+        status: existing.followed ? existing.status : record.status
+      } : record;
+      await tx2("leads", "readwrite", (s) => s.put(merged));
+      return merged;
+    }
+    async addAction(row) {
+      await tx2("lead_actions", "readwrite", (s) => s.put(row));
+    }
+    async list(limit = 500) {
+      const all = await tx2("leads", "readonly", (s) => s.getAll());
+      return all.reverse().slice(0, limit);
+    }
+    async actionsByRun(runId) {
+      const all = await tx2("lead_actions", "readonly", (s) => s.getAll());
+      return all.filter((r) => r.runId === runId);
+    }
+    /** 当天某动作的成功次数（关注/点赞的日上限用） */
+    async countToday(action) {
+      const all = await tx2("lead_actions", "readonly", (s) => s.getAll());
+      const today = /* @__PURE__ */ new Date();
+      today.setHours(0, 0, 0, 0);
+      return all.filter(
+        (r) => r.action === action && ["confirmed", "already"].includes(r.outcome) && Date.parse(r.createdAt) >= today.getTime()
+      ).length;
+    }
+    /** 当天某动作最近一次时间戳（冷却用） */
+    async lastAt(action) {
+      const all = await tx2("lead_actions", "readonly", (s) => s.getAll());
+      const times = all.filter((r) => r.action === action && r.outcome === "confirmed").map((r) => Date.parse(r.createdAt));
+      return times.length ? Math.max(...times) : null;
+    }
+    async exportJson() {
+      const [leads, actions] = await Promise.all([
+        tx2("leads", "readonly", (s) => s.getAll()),
+        tx2("lead_actions", "readonly", (s) => s.getAll())
+      ]);
+      return JSON.stringify({ leads, actions }, null, 2);
+    }
+  };
+
+  // extension/src/shared/lead-reporter.ts
+  var OUTBOX_KEY2 = "leadReportOutbox";
+  var BACKOFF_MS2 = [6e4, 5 * 6e4, 15 * 6e4, 60 * 6e4];
+  async function loadOutbox2() {
+    const result = await chrome.storage.local.get(OUTBOX_KEY2);
+    const raw = result[OUTBOX_KEY2];
+    return Array.isArray(raw) ? raw : [];
+  }
+  async function saveOutbox2(items) {
+    await chrome.storage.local.set({ [OUTBOX_KEY2]: items });
+  }
+  async function sendLeadReport(config, report, fetchImpl = fetch) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), config.timeoutMs || 1e4);
+    try {
+      const response = await fetchImpl(`${config.endpoint.replace(/\/$/, "")}/api/v1/leads/reports`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${config.token}` },
+        body: JSON.stringify(report),
+        signal: controller.signal
+      });
+      if (!response.ok) {
+        const text = await response.text().catch(() => "");
+        return { ok: false, status: response.status, error: `HTTP ${response.status}: ${text.slice(0, 200)}` };
+      }
+      return { ok: true, status: response.status };
+    } catch (err) {
+      return { ok: false, error: err.message };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  async function markAttempt2(id, error) {
+    const items = await loadOutbox2();
+    const item = items.find((i) => i.id === id);
+    if (!item) return;
+    const attempts = item.attempts + 1;
+    const delay = BACKOFF_MS2[Math.min(attempts - 1, BACKOFF_MS2.length - 1)] ?? BACKOFF_MS2[BACKOFF_MS2.length - 1];
+    item.attempts = attempts;
+    item.lastError = error;
+    item.nextAttemptAt = new Date(Date.now() + delay).toISOString();
+    await saveOutbox2(items);
+  }
+  async function submitLeadReport(config, report, fetchImpl) {
+    const result = await sendLeadReport(config, report, fetchImpl);
+    if (!result.ok) {
+      const items = (await loadOutbox2()).filter((i) => i.id !== report.runId);
+      items.push({
+        id: report.runId,
+        payload: report,
+        attempts: 1,
+        nextAttemptAt: new Date(Date.now() + BACKOFF_MS2[0]).toISOString(),
+        lastError: result.error,
+        createdAt: (/* @__PURE__ */ new Date()).toISOString()
+      });
+      await saveOutbox2(items);
+    }
+    return result;
+  }
+  async function flushLeadOutbox(config, fetchImpl) {
+    const now = Date.now();
+    const items = (await loadOutbox2()).filter((i) => Date.parse(i.nextAttemptAt) <= now).slice(0, 5);
+    let sent = 0;
+    let failed = 0;
+    for (const item of items) {
+      const result = await sendLeadReport(config, item.payload, fetchImpl);
+      if (result.ok) {
+        await saveOutbox2((await loadOutbox2()).filter((i) => i.id !== item.id));
+        sent += 1;
+      } else {
+        await markAttempt2(item.id, result.error ?? `HTTP ${result.status}`);
+        failed += 1;
+      }
+    }
+    return { sent, failed };
+  }
+
+  // src/notify.ts
+  var STATUS_META = {
+    finished: { icon: "\u2705", color: "info", label: "\u4EFB\u52A1\u5B8C\u6210" },
+    stopped: { icon: "\u23F9", color: "comment", label: "\u4EFB\u52A1\u5DF2\u505C\u6B62" },
+    paused: { icon: "\u26A0\uFE0F", color: "warning", label: "\u4EFB\u52A1\u6682\u505C\uFF08\u5361\u4F4F\uFF09" },
+    error: { icon: "\u274C", color: "warning", label: "\u4EFB\u52A1\u5F02\u5E38" }
+  };
+  function shouldNotify(config, event) {
+    if (!config?.enabled || !config.webhookUrl) return false;
+    if (event.status === "paused" || event.status === "error") return config.onPaused;
+    return config.onFinished;
+  }
+  function fmtStats(stats) {
+    if (!stats) return "";
+    return Object.entries(stats).filter(([, v]) => v !== void 0 && v !== "").map(([k, v]) => `${k} ${v}`).join(" \xB7 ");
+  }
+  function buildWecomPayload(event) {
+    const meta = STATUS_META[event.status];
+    const time = (/* @__PURE__ */ new Date()).toLocaleString("zh-CN", { hour12: false });
+    const lines = [
+      `## ${meta.icon} ${meta.label}`,
+      `> \u4EFB\u52A1\uFF1A<font color="${meta.color}">${event.taskLabel}</font>`
+    ];
+    if (event.accountLabel) lines.push(`> \u8D26\u53F7\uFF1A${event.accountLabel}`);
+    if (event.reason) lines.push(`> \u539F\u56E0\uFF1A<font color="warning">${event.reason}</font>`);
+    const stats = fmtStats(event.stats);
+    if (stats) lines.push(`> \u7EDF\u8BA1\uFF1A${stats}`);
+    lines.push(`> \u65F6\u95F4\uFF1A${time}`);
+    return { msgtype: "markdown", markdown: { content: lines.join("\n") } };
+  }
+  var NOTIFIED_KEY = "notifySent";
+  function markNotified(sent, event) {
+    const key = `${event.runId}:${event.status}:${(event.reason ?? "").slice(0, 40)}`;
+    const list = Array.isArray(sent) ? sent : [];
+    if (list.includes(key)) return { key, sent: list, duplicate: true };
+    return { key, sent: [...list, key].slice(-50), duplicate: false };
+  }
+
+  // extension/src/shared/notifier.ts
+  async function loadSent() {
+    const result = await chrome.storage.local.get(NOTIFIED_KEY);
+    const raw = result[NOTIFIED_KEY];
+    return Array.isArray(raw) ? raw : [];
+  }
+  async function notifyTask(config, event, fetchImpl = fetch) {
+    const notify = config.notify;
+    if (!shouldNotify(notify, event)) return { ok: false, skipped: "\u63A8\u9001\u672A\u5F00\u542F\u6216 webhook \u672A\u914D\u7F6E" };
+    const sent = await loadSent();
+    const { key, sent: next, duplicate } = markNotified(sent, event);
+    if (duplicate) return { ok: false, skipped: `\u5DF2\u63A8\u9001\u8FC7\uFF1A${key}` };
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 1e4);
+    try {
+      const response = await fetchImpl(notify.webhookUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(buildWecomPayload(event)),
+        signal: controller.signal
+      });
+      const text = await response.text().catch(() => "");
+      let errcode;
+      try {
+        errcode = JSON.parse(text).errcode;
+      } catch {
+      }
+      if (!response.ok || errcode !== void 0 && errcode !== 0) {
+        return { ok: false, error: `HTTP ${response.status}: ${text.slice(0, 200)}` };
+      }
+      await chrome.storage.local.set({ [NOTIFIED_KEY]: next });
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err.message };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  // extension/src/background/lead.ts
+  var STATE_KEY2 = "leadState";
+  var LEAD_ALARM = "xhs-lead-step";
+  var store = new LeadStore();
+  var stepping = false;
+  function log(state, level, type, message, data) {
+    state.events = [...state.events, { at: nowIso(), level, type, message, data }].slice(-150);
+  }
+  function leadSummaryForNotify(state) {
+    const s = state.summary;
+    return { \u8BC4\u8BBA: s.commentsScanned, \u4E3B\u9875: s.profilesOpened, \u76EE\u6807: s.targets, \u89C2\u5BDF: s.maybe, \u6DD8\u6C70: s.rejected, \u5173\u6CE8: s.followed, \u70B9\u8D5E: s.liked };
+  }
+  async function pushNotifyLead(state, status, reason) {
+    try {
+      const config = await getConfig();
+      const result = await notifyTask(config, {
+        runId: state.runId,
+        taskLabel: "\u7EBF\u7D22\u6316\u6398\u4EFB\u52A1",
+        status,
+        reason,
+        stats: leadSummaryForNotify(state),
+        accountLabel: config.reporting.accountLabel || void 0
+      });
+      if (result.ok) log(state, "info", "notify", "\u4F01\u4E1A\u5FAE\u4FE1\u63A8\u9001\u6210\u529F");
+      else if (!result.skipped) log(state, "warn", "notify", `\u4F01\u4E1A\u5FAE\u4FE1\u63A8\u9001\u5931\u8D25\uFF1A${result.error}`);
+    } catch (err) {
+      log(state, "warn", "notify", `\u4F01\u4E1A\u5FAE\u4FE1\u63A8\u9001\u51FA\u9519\uFF1A${err.message}`);
+    }
+  }
+  async function pauseWithNotify(state, reason) {
+    state.state = "paused";
+    state.reason = reason;
+    await pushNotifyLead(state, "paused", reason);
+  }
+  function emptyLeadState() {
+    const now = nowIso();
+    return {
+      runId: `lead-${Date.now()}`,
+      state: "idle",
+      startedAt: now,
+      summary: {
+        runId: "",
+        commentsScanned: 0,
+        profilesOpened: 0,
+        targets: 0,
+        maybe: 0,
+        rejected: 0,
+        followed: 0,
+        liked: 0,
+        startedAt: now
+      },
+      phase: "scan",
+      seenIds: [],
+      queue: [],
+      emptyCommentScrolls: 0,
+      events: []
+    };
+  }
+  async function getLeadState() {
+    const result = await chrome.storage.session.get(STATE_KEY2);
+    const state = result[STATE_KEY2];
+    if (!state) return null;
+    return { ...emptyLeadState(), ...state, summary: { ...emptyLeadState().summary, ...state.summary } };
+  }
+  async function saveLeadState(state) {
+    await chrome.storage.session.set({ [STATE_KEY2]: { ...state, events: state.events.slice(-150) } });
+  }
+  async function saveStepState(state) {
+    const current = await getLeadState().catch(() => null);
+    if (!current || current.state !== "running") return false;
+    await saveLeadState(state);
+    return true;
+  }
+  async function leadTab() {
+    const tabs = await chrome.tabs.query({ url: "https://www.xiaohongshu.com/*" });
+    return tabs.find((t) => t.active) ?? tabs[0] ?? null;
+  }
+  function withTimeout(promise, ms) {
+    return Promise.race([
+      promise,
+      new Promise((_, reject) => setTimeout(() => reject(new Error(`\u9875\u9762\u54CD\u5E94\u8D85\u65F6\uFF08${Math.round(ms / 1e3)}s\uFF09`)), ms))
+    ]);
+  }
+  async function sendToTab(tabId, msg, timeoutMs = 8e3) {
+    return withTimeout(chrome.tabs.sendMessage(tabId, msg), timeoutMs);
+  }
+  function reportingConfig(config) {
+    const { reporting } = config;
+    if (!reporting.endpoint || !reporting.token) return null;
+    return {
+      endpoint: reporting.endpoint,
+      token: reporting.token,
+      accountId: reporting.accountId,
+      accountLabel: reporting.accountLabel,
+      deviceName: reporting.deviceName,
+      timeoutMs: reporting.timeoutMs
+    };
+  }
+  function buildAIClient(config) {
+    if (!config.ai.apiKey) return null;
+    return new LeadAIClient({
+      baseUrl: config.ai.baseUrl,
+      model: config.ai.model,
+      apiKey: config.ai.apiKey,
+      timeoutMs: config.ai.timeoutMs,
+      maxRetries: config.ai.maxRetries,
+      extraBody: config.ai.extraBody,
+      sendTemperature: config.ai.sendTemperature
+    });
+  }
+  function leadKey(accountId, platformUserId) {
+    return `${accountId}:${platformUserId}`;
+  }
+  async function finishLeadRun(state, status, reason) {
+    state.state = status === "finished" ? "finished" : status === "stopped" ? "stopped" : "error";
+    state.reason = reason;
+    state.summary.finishedAt = nowIso();
+    log(state, "info", "run", `\u4EFB\u52A1\u7ED3\u675F\uFF08${state.state}\uFF09\uFF1A\u76EE\u6807 ${state.summary.targets} \xB7 \u89C2\u5BDF ${state.summary.maybe} \xB7 \u6DD8\u6C70 ${state.summary.rejected} \xB7 \u5DF2\u5173\u6CE8 ${state.summary.followed} \xB7 \u5DF2\u70B9\u8D5E ${state.summary.liked}`);
+    await saveLeadState(state);
+    await reportLeadRun(state, await getConfig());
+    await pushNotifyLead(state, status, reason);
+  }
+  async function reportLeadRun(state, config) {
+    const rc = reportingConfig(config);
+    if (!rc) return;
+    try {
+      const leads = (await store.list(2e3)).filter((l) => l.status !== "rejected" || config.leadMining.saveRejected);
+      const actionRows = await store.actionsByRun(state.runId);
+      const interactions = actionRows.map((r) => ({
+        leadKey: r.leadKey,
+        platformUserId: r.leadKey.split(":").slice(1).join(":"),
+        action: r.action,
+        outcome: r.outcome,
+        targetHash: r.targetHash,
+        createdAt: r.createdAt
+      }));
+      const report = {
+        schemaVersion: 1,
+        runId: state.runId,
+        client: { type: "extension", version: chrome.runtime.getManifest?.().version ?? "0.1.0" },
+        account: { platform: "xhs", accountId: rc.accountId, label: rc.accountLabel || null },
+        device: { name: rc.deviceName || null },
+        startedAt: state.startedAt,
+        finishedAt: state.summary.finishedAt ?? nowIso(),
+        timezone: Intl.DateTimeFormat().resolvedOptions().timeZone ?? null,
+        summary: { ...state.summary, runId: state.runId },
+        leads,
+        interactions
+      };
+      const result = await submitLeadReport(rc, report);
+      if (result.ok) log(state, "info", "report", `\u7EBF\u7D22\u5DF2\u4E0A\u62A5\uFF08${leads.length} \u6761\uFF0CHTTP ${result.status ?? 200}\uFF09`);
+      else log(state, "warn", "report", `\u7EBF\u7D22\u4E0A\u62A5\u5931\u8D25\uFF1A${result.error ?? "\u672A\u77E5\u9519\u8BEF"}\uFF0C\u5DF2\u5B58\u5165 outbox \u7A0D\u540E\u8865\u62A5`);
+      await saveLeadState(state);
+    } catch (err) {
+      log(state, "error", "report", `\u7EBF\u7D22\u4E0A\u62A5\u51FA\u9519\uFF1A${err.message}`);
+      await saveLeadState(state);
+    }
+  }
+  async function quotaAllows(config, action) {
+    const limit = action === "follow" ? config.actions.follow.dailyLimit : config.actions.like.dailyLimit;
+    const cooldown = action === "follow" ? config.actions.follow.cooldownMs : config.actions.like.cooldownMs;
+    if (limit <= 0) return false;
+    if (await store.countToday(action) >= limit) return false;
+    const last = await store.lastAt(action);
+    return !(last && Date.now() - last < cooldown);
+  }
+  async function recordAction(state, lead, action, outcome, targetHash) {
+    await store.addAction({ leadKey: lead.key, runId: state.runId, action, outcome, targetHash, createdAt: nowIso() });
+    if (outcome === "confirmed" || outcome === "already") {
+      if (action === "follow") {
+        lead.followed = true;
+        state.summary.followed += 1;
+      } else {
+        lead.likedCount += 1;
+        state.summary.liked += 1;
+      }
+    }
+    if (lead.followed) lead.status = "followed";
+    lead.updatedAt = nowIso();
+    await store.upsert(lead);
+  }
+  async function leadStep() {
+    if (stepping) return;
+    stepping = true;
+    try {
+      const state = await getLeadState();
+      if (!state || state.state !== "running") return;
+      if (state.resumeAt && Date.now() < state.resumeAt) return;
+      const config = await getConfig();
+      const lm = config.leadMining;
+      const tab = await leadTab();
+      if (!tab?.id) {
+        log(state, "warn", "tab", "\u8BF7\u6253\u5F00\u5E76\u505C\u7559\u5728\u4E00\u4E2A\u5C0F\u7EA2\u4E66\u6807\u7B7E\u9875");
+        await pauseWithNotify(state, "\u8BF7\u6253\u5F00\u5E76\u505C\u7559\u5728\u4E00\u4E2A\u5C0F\u7EA2\u4E66\u6807\u7B7E\u9875");
+        await saveStepState(state);
+        return;
+      }
+      const tabId = tab.id;
+      const page = await sendToTab(tabId, { type: "DETECT_STATE" }).catch(() => ({ state: "unknown" }));
+      if (page.state === "captcha" || page.state === "login") {
+        const reason = page.state === "captcha" ? "\u51FA\u73B0\u5B89\u5168\u9A8C\u8BC1\uFF0C\u8BF7\u4EBA\u5DE5\u5904\u7406\u540E\u6062\u590D" : "\u767B\u5F55\u5931\u6548\uFF0C\u8BF7\u624B\u52A8\u767B\u5F55\u540E\u6062\u590D";
+        log(state, "warn", "pause", reason);
+        await pauseWithNotify(state, reason);
+        await saveStepState(state);
+        return;
+      }
+      if (state.summary.targets >= lm.maxTargetsPerRun) return finishLeadRun(state, "finished", "\u5DF2\u8FBE\u5230\u76EE\u6807\u5BA2\u6237\u6570\u91CF");
+      if (state.summary.profilesOpened >= lm.maxProfilesPerRun) return finishLeadRun(state, "finished", "\u5DF2\u8FBE\u5230\u4E3B\u9875\u8BBF\u95EE\u4E0A\u9650");
+      const rc = reportingConfig(config);
+      if (rc) void flushLeadOutbox(rc).catch(() => void 0);
+      switch (state.phase) {
+        case "scan":
+          await stepScan(state, config, tabId);
+          break;
+        case "open_profile":
+          await stepOpenProfile(state, config, tabId);
+          break;
+        case "evaluate":
+          await stepEvaluate(state, config, tabId);
+          break;
+        case "follow":
+          await stepFollow(state, config, tabId);
+          break;
+        case "like":
+          await stepLike(state, config, tabId);
+          break;
+        case "back":
+          await stepBack(state, config, tabId);
+          break;
+      }
+    } catch (err) {
+      const state = await getLeadState().catch(() => null);
+      if (state && state.state === "running") {
+        await pauseWithNotify(state, `\u6267\u884C\u5F02\u5E38\uFF1A${err.message}`);
+        log(state, "error", "run", state.reason);
+        await saveStepState(state).catch(() => void 0);
+      }
+      console.error("[leadStep] \u672A\u6355\u83B7\u5F02\u5E38", err);
+    } finally {
+      stepping = false;
+      const latest = await getLeadState().catch(() => null);
+      const cfg = await getConfig().catch(() => null);
+      if (latest?.state === "running" && cfg) {
+        setTimeout(() => {
+          void leadStep();
+        }, Math.max(800, cfg.task.actionPauseMs));
+      }
+    }
+  }
+  async function stepScan(state, config, tabId) {
+    const lm = config.leadMining;
+    if (state.queue.length) {
+      const commenter = state.queue.shift();
+      state.current = { commenter, likeIndex: 0, needFollow: false, needLikes: 0 };
+      state.phase = "open_profile";
+      log(state, "info", "lead", `\u6253\u5F00\u4E3B\u9875\uFF1A${commenter.nickname || commenter.platformUserId}`);
+      await saveStepState(state);
+      return;
+    }
+    if (state.summary.commentsScanned >= lm.maxCommentsScan) {
+      return finishLeadRun(state, "finished", "\u5DF2\u8FBE\u5230\u8BC4\u8BBA\u626B\u63CF\u4E0A\u9650");
+    }
+    const result = await sendToTab(tabId, { type: "LEAD_COLLECT_COMMENTERS" });
+    let added = 0;
+    for (const c of result.commenters ?? []) {
+      if (state.seenIds.includes(c.platformUserId)) continue;
+      state.seenIds.push(c.platformUserId);
+      state.queue.push(c);
+      added += 1;
+    }
+    state.summary.commentsScanned += added;
+    if (added) {
+      state.emptyCommentScrolls = 0;
+      log(state, "info", "lead", `\u91C7\u96C6\u5230 ${added} \u4E2A\u65B0\u8BC4\u8BBA\u8005\uFF08\u7D2F\u8BA1 ${state.summary.commentsScanned}\uFF09`);
+    } else {
+      state.emptyCommentScrolls += 1;
+      if (state.emptyCommentScrolls >= 3) {
+        return finishLeadRun(state, "finished", "\u8BC4\u8BBA\u533A\u6CA1\u6709\u66F4\u591A\u65B0\u8BC4\u8BBA\u8005");
+      }
+      log(state, "info", "lead", `\u672C\u5C4F\u65E0\u65B0\u8BC4\u8BBA\u8005\uFF0C\u6EDA\u52A8\u8BC4\u8BBA\u533A\uFF08${state.emptyCommentScrolls}/3\uFF09`);
+      await sendToTab(tabId, { type: "LEAD_SCROLL_COMMENTS", pauseMs: lm.commentScrollPauseMs }, 15e3).catch(() => void 0);
+    }
+    await saveStepState(state);
+  }
+  async function stepOpenProfile(state, config, tabId) {
+    const current = state.current;
+    if (!current) {
+      state.phase = "scan";
+      await saveStepState(state);
+      return;
+    }
+    const result = await sendToTab(tabId, { type: "LEAD_OPEN_PROFILE", href: current.commenter.profileHref });
+    if (!result.ok) {
+      log(state, "warn", "lead", `\u6253\u5F00\u4E3B\u9875\u5931\u8D25\uFF1A${result.reason ?? "\u672A\u77E5\u539F\u56E0"}\uFF0C\u8DF3\u8FC7`);
+      state.current = void 0;
+      state.phase = "scan";
+      await saveStepState(state);
+      return;
+    }
+    state.summary.profilesOpened += 1;
+    state.phase = "evaluate";
+    state.resumeAt = Date.now() + 2500;
+    await saveStepState(state);
+  }
+  async function stepEvaluate(state, config, tabId) {
+    const current = state.current;
+    if (!current) {
+      state.phase = "back";
+      await saveStepState(state);
+      return;
+    }
+    const lm = config.leadMining;
+    const accountId = config.reporting.accountId;
+    const key = leadKey(accountId, current.commenter.platformUserId);
+    const existing = await store.get(key);
+    if (existing && (existing.followed || existing.status === "qualified")) {
+      log(state, "info", "lead", `\u8DF3\u8FC7\u5DF2\u4E92\u52A8\u7EBF\u7D22\uFF1A${existing.nickname}`);
+      state.phase = "back";
+      await saveStepState(state);
+      return;
+    }
+    const result = await sendToTab(tabId, { type: "LEAD_COLLECT_PROFILE", maxPosts: lm.profilePostsToAnalyze });
+    const profile = result.profile;
+    if (!profile) {
+      log(state, "warn", "lead", "\u4E3B\u9875\u5185\u5BB9\u672A\u52A0\u8F7D\u5B8C\u6210\uFF0C\u8FD4\u56DE\u91CD\u8BD5");
+      state.phase = "back";
+      await saveStepState(state);
+      return;
+    }
+    current.profile = profile;
+    const baseRecord = () => ({
+      key,
+      platformUserId: profile.platformUserId || current.commenter.platformUserId,
+      nickname: profile.nickname || current.commenter.nickname,
+      profileHref: profile.profileHref,
+      avatarUrl: profile.avatarUrl,
+      bio: profile.bio,
+      ipLocation: profile.ipLocation,
+      followers: profile.followers,
+      following: profile.following,
+      likesAndCollects: profile.likesAndCollects,
+      customerType: "unknown",
+      isIb: false,
+      ageBand: "unknown",
+      genderBand: profile.genderHint,
+      score: 0,
+      decision: "reject",
+      reasons: [],
+      sourcePostHref: null,
+      sourceCommentSnippet: current.commenter.commentSnippet,
+      followed: false,
+      likedCount: 0,
+      status: "new",
+      createdAt: nowIso(),
+      updatedAt: nowIso()
+    });
+    const pre = prefilterProfile(profile, lm.excludeKeywords);
+    if (pre.reject) {
+      state.summary.rejected += 1;
+      log(state, "info", "lead", `\u6DD8\u6C70\u300C${profile.nickname}\u300D\uFF1A${pre.reason}`);
+      if (lm.saveRejected) {
+        const record2 = { ...baseRecord(), decision: "reject", status: "rejected", reasons: [pre.reason ?? "\u547D\u4E2D\u6392\u9664\u8BCD"] };
+        await store.upsert(record2);
+      }
+      state.phase = "back";
+      await saveStepState(state);
+      return;
+    }
+    const ai = buildAIClient(config);
+    if (!ai) {
+      log(state, "warn", "ai", "\u8BF7\u5728 side panel \u914D\u7F6E API \u5BC6\u94A5");
+      await pauseWithNotify(state, "\u8BF7\u5728 side panel \u914D\u7F6E API \u5BC6\u94A5");
+      await saveStepState(state);
+      return;
+    }
+    let decision;
+    try {
+      decision = await ai.judge(profile, current.commenter, lm.profilePostsToAnalyze);
+    } catch (err) {
+      const kind = err instanceof LeadAIError ? err.kind : "network";
+      log(state, "error", "ai", `AI \u5224\u5B9A\u5931\u8D25\uFF1A${err.message}`);
+      if (kind === "rate_limit") await pauseWithNotify(state, "AI \u89E6\u53D1\u9650\u901F\u6216\u65E5\u9650\u989D");
+      await saveStepState(state);
+      return;
+    }
+    const score = scoreLead(decision, {
+      targetScore: lm.targetScore,
+      maybeScore: lm.maybeScore,
+      minAge: lm.minAge,
+      excludeKeywords: lm.excludeKeywords
+    });
+    const record = {
+      ...baseRecord(),
+      customerType: decision.customer_type,
+      isIb: decision.is_ib_or_broker,
+      ageBand: decision.age_band,
+      genderBand: decision.gender_band === "unknown" ? profile.genderHint : decision.gender_band,
+      score: score.score,
+      decision: score.decision,
+      reasons: score.reasons,
+      status: score.decision === "target" ? "qualified" : score.decision === "maybe" ? "maybe" : "rejected"
+    };
+    current.lead = record;
+    if (score.decision === "target") {
+      state.summary.targets += 1;
+      log(state, "action", "lead", `\u76EE\u6807\u5BA2\u6237\uFF1A${record.nickname}\uFF08${score.score} \u5206\uFF09${record.reasons.slice(0, 2).join("\uFF1B")}`);
+      await store.upsert(record);
+      current.needFollow = lm.followTargets;
+      current.needLikes = lm.likeTargets ? lm.likePostsPerTarget : 0;
+      current.likeIndex = 0;
+      state.phase = current.needFollow ? "follow" : current.needLikes > 0 ? "like" : "back";
+    } else if (score.decision === "maybe") {
+      state.summary.maybe += 1;
+      log(state, "info", "lead", `\u89C2\u5BDF\u7EBF\u7D22\uFF1A${record.nickname}\uFF08${score.score} \u5206\uFF09\uFF0C\u53EA\u5165\u5E93\u4E0D\u4E92\u52A8`);
+      await store.upsert(record);
+      state.phase = "back";
+    } else {
+      state.summary.rejected += 1;
+      log(state, "info", "lead", `\u6DD8\u6C70\uFF1A${record.nickname}\uFF08${score.score} \u5206\uFF09${record.reasons.slice(0, 1).join("")}`);
+      if (lm.saveRejected) await store.upsert(record);
+      state.phase = "back";
+    }
+    await saveStepState(state);
+  }
+  async function stepFollow(state, config, tabId) {
+    const current = state.current;
+    const lead = current?.lead;
+    if (!current || !lead) {
+      state.phase = "back";
+      await saveStepState(state);
+      return;
+    }
+    if (!config.actions.follow.enabled || !await quotaAllows(config, "follow")) {
+      log(state, "info", "lead", `\u5173\u6CE8\u8DF3\u8FC7\uFF08\u5F00\u5173\u5173\u95ED\u6216\u8FBE\u5230\u65E5\u4E0A\u9650/\u51B7\u5374\uFF09\uFF1A${lead.nickname}`);
+      current.needFollow = false;
+      state.phase = current.needLikes > 0 ? "like" : "back";
+      await saveStepState(state);
+      return;
+    }
+    const result = await sendToTab(tabId, { type: "LEAD_FOLLOW", nickname: lead.nickname }, 2e4);
+    await recordAction(state, lead, "follow", result.outcome, `profile:${lead.platformUserId}`);
+    current.needFollow = false;
+    if (result.outcome === "confirmed" || result.outcome === "already") {
+      log(state, "action", "lead", `\u5DF2\u5173\u6CE8\uFF1A${lead.nickname}`);
+    } else {
+      log(state, result.outcome === "unknown" ? "warn" : "error", "lead", `\u5173\u6CE8\u5931\u8D25\uFF1A${result.failureReason ?? result.outcome}`);
+      if (result.outcome === "unknown" && !config.task.skipOnFailure) {
+        await pauseWithNotify(state, "\u5173\u6CE8\u7ED3\u679C\u4E0D\u786E\u5B9A\uFF0C\u8BF7\u4EBA\u5DE5\u786E\u8BA4\u540E\u6062\u590D");
+        await saveStepState(state);
+        return;
+      }
+    }
+    state.phase = current.needLikes > 0 ? "like" : "back";
+    await saveStepState(state);
+  }
+  async function stepLike(state, config, tabId) {
+    const current = state.current;
+    const lead = current?.lead;
+    if (!current || !lead) {
+      state.phase = "back";
+      await saveStepState(state);
+      return;
+    }
+    if (current.likeIndex >= current.needLikes) {
+      state.phase = "back";
+      await saveStepState(state);
+      return;
+    }
+    if (!config.actions.like.enabled || !await quotaAllows(config, "like")) {
+      log(state, "info", "lead", `\u70B9\u8D5E\u8DF3\u8FC7\uFF08\u5F00\u5173\u5173\u95ED\u6216\u8FBE\u5230\u65E5\u4E0A\u9650/\u51B7\u5374\uFF09\uFF1A${lead.nickname}`);
+      state.phase = "back";
+      await saveStepState(state);
+      return;
+    }
+    const index = current.likeIndex;
+    const result = await sendToTab(tabId, { type: "LEAD_LIKE_POST", index }, 15e3);
+    await recordAction(state, lead, "like", result.outcome, `post:${lead.platformUserId}:${index}`);
+    current.likeIndex += 1;
+    if (result.outcome === "confirmed" || result.outcome === "already") {
+      log(state, "action", "lead", `\u5DF2\u70B9\u8D5E\u7B2C ${index + 1} \u7BC7\uFF1A${lead.nickname}`);
+    } else {
+      log(state, "warn", "lead", `\u70B9\u8D5E\u7B2C ${index + 1} \u7BC7\u5931\u8D25\uFF1A${result.failureReason ?? result.outcome}`);
+      if (result.outcome === "unknown" && !config.task.skipOnFailure) {
+        await pauseWithNotify(state, "\u70B9\u8D5E\u7ED3\u679C\u4E0D\u786E\u5B9A\uFF0C\u8BF7\u4EBA\u5DE5\u786E\u8BA4\u540E\u6062\u590D");
+        await saveStepState(state);
+        return;
+      }
+    }
+    state.phase = current.likeIndex >= current.needLikes ? "back" : "like";
+    await saveStepState(state);
+  }
+  async function stepBack(state, config, tabId) {
+    await sendToTab(tabId, { type: "LEAD_GO_BACK" }, 5e3).catch(() => void 0);
+    state.current = void 0;
+    state.phase = "scan";
+    state.resumeAt = Date.now() + Math.max(1200, config.leadMining.commentScrollPauseMs);
+    await saveStepState(state);
+  }
+  async function handleLeadMessage(msg, sendResponse) {
+    switch (msg.type) {
+      case "LEAD_START": {
+        const config = await getConfig();
+        if (!config.leadMining.enabled) {
+          sendResponse({ ok: false, reason: "\u7EBF\u7D22\u6316\u6398\u5DF2\u5728\u8BBE\u7F6E\u4E2D\u5173\u95ED" });
+          return true;
+        }
+        const tab = await leadTab();
+        if (!tab?.id) {
+          sendResponse({ ok: false, reason: "\u672A\u627E\u5230\u5C0F\u7EA2\u4E66\u6807\u7B7E\u9875\uFF0C\u8BF7\u5148\u6253\u5F00\u5E76\u767B\u5F55" });
+          return true;
+        }
+        const state = emptyLeadState();
+        state.state = "running";
+        state.summary.runId = state.runId;
+        log(state, "info", "run", `\u7EBF\u7D22\u4EFB\u52A1\u5F00\u59CB\uFF1A\u76EE\u6807\u4E0A\u9650 ${config.leadMining.maxTargetsPerRun} \xB7 \u8BC4\u8BBA\u4E0A\u9650 ${config.leadMining.maxCommentsScan}`);
+        await saveLeadState(state);
+        await chrome.alarms.create(LEAD_ALARM, { periodInMinutes: 0.5 });
+        await leadStep().catch(() => void 0);
+        const latest = await getLeadState();
+        sendResponse({ ok: true, state: latest?.state, reason: latest?.reason });
+        return true;
+      }
+      case "LEAD_PAUSE": {
+        const state = await getLeadState();
+        if (state && state.state === "running") {
+          state.state = "paused";
+          state.reason = "\u7528\u6237\u6682\u505C";
+          log(state, "info", "run", "\u4EFB\u52A1\u5DF2\u6682\u505C");
+          await saveLeadState(state);
+        }
+        sendResponse({ ok: true });
+        return true;
+      }
+      case "LEAD_RESUME": {
+        const state = await getLeadState();
+        if (state && state.state === "paused") {
+          state.state = "running";
+          state.reason = void 0;
+          log(state, "info", "run", "\u4EFB\u52A1\u5DF2\u6062\u590D");
+          await saveLeadState(state);
+          await leadStep().catch(() => void 0);
+        }
+        sendResponse({ ok: true });
+        return true;
+      }
+      case "LEAD_STOP": {
+        const state = await getLeadState();
+        if (state) {
+          await finishLeadRun(state, "stopped", "\u7528\u6237\u505C\u6B62");
+        }
+        sendResponse({ ok: true });
+        return true;
+      }
+      case "LEAD_TICK": {
+        await leadStep();
+        sendResponse({ ok: true });
+        return true;
+      }
+      case "LEAD_GET_STATUS": {
+        const state = await getLeadState();
+        const tab = await leadTab();
+        sendResponse({
+          state: state?.state ?? "idle",
+          reason: state?.reason,
+          summary: state?.summary ?? {},
+          events: state?.events ?? [],
+          tabActive: Boolean(tab?.active)
+        });
+        return true;
+      }
+      case "LEAD_LIST": {
+        sendResponse({ leads: await store.list(200) });
+        return true;
+      }
+      case "LEAD_EXPORT": {
+        sendResponse({ json: await store.exportJson() });
+        return true;
+      }
+      default:
+        return false;
+    }
+  }
+  function onLeadAlarm(alarm) {
+    if (alarm.name === LEAD_ALARM) void leadStep();
+  }
+
   // src/reporter/schema.ts
   var REPORT_SCHEMA_VERSION = 1;
   function emptyOutcomeCounts() {
@@ -5083,16 +6188,16 @@ var xhsExtBackground = (() => {
   }
 
   // extension/src/background/index.ts
-  var store = new IDBAuditStore();
+  var store2 = new IDBAuditStore();
   var ALARM = "xhs-step";
   var running = false;
-  async function saveStepState(state) {
+  async function saveStepState2(state) {
     const current = await getState().catch(() => null);
     if (!current || current.state !== "running") return false;
     await saveState(state);
     return true;
   }
-  function log(state, level, type, message, data) {
+  function log2(state, level, type, message, data) {
     const event = { at: nowIso(), level, type, message, data };
     state.events = [...state.events, event].slice(-150);
     console.log(`[${level}] ${message}`);
@@ -5104,7 +6209,7 @@ var xhsExtBackground = (() => {
   async function send(tabId, msg) {
     return chrome.tabs.sendMessage(tabId, msg);
   }
-  function withTimeout(promise, ms, message) {
+  function withTimeout2(promise, ms, message) {
     return Promise.race([
       promise,
       new Promise((_, reject) => setTimeout(() => reject(new Error(message)), ms))
@@ -5125,14 +6230,13 @@ var xhsExtBackground = (() => {
   async function sendC(state, tabId, msg) {
     const timeoutMs = timeoutFor(msg);
     try {
-      return await withTimeout(send(tabId, msg), timeoutMs, `content script \u54CD\u5E94\u8D85\u65F6\uFF08${Math.round(timeoutMs / 1e3)}s\uFF09`);
+      return await withTimeout2(send(tabId, msg), timeoutMs, `content script \u54CD\u5E94\u8D85\u65F6\uFF08${Math.round(timeoutMs / 1e3)}s\uFF09`);
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
       const hint = reason.includes("Receiving end does not exist") || reason.includes("Could not establish connection") ? "\u672A\u68C0\u6D4B\u5230\u5185\u5BB9\u811A\u672C\uFF0C\u8BF7\u5237\u65B0\u5C0F\u7EA2\u4E66\u6807\u7B7E\u9875\u540E\u91CD\u8BD5" : reason;
-      state.state = "paused";
-      state.reason = `\u4E0E\u9875\u9762\u901A\u4FE1\u5931\u8D25\uFF1A${hint}`;
-      log(state, "error", "content", state.reason);
-      await saveStepState(state);
+      await pauseWithNotify2(state, `\u4E0E\u9875\u9762\u901A\u4FE1\u5931\u8D25\uFF1A${hint}`);
+      log2(state, "error", "content", state.reason);
+      await saveStepState2(state);
       throw new Error(state.reason);
     }
   }
@@ -5158,27 +6262,27 @@ var xhsExtBackground = (() => {
       const state = await getState();
       if (!state || state.state !== "running") return;
       const config = await getConfig();
-      await store.refreshCounters();
-      const policy = new PolicyEngine(config, store);
+      await store2.refreshCounters();
+      const policy = new PolicyEngine(config, store2);
       const tab = await activeTab();
       if (!tab?.id) {
-        log(state, "warn", "tab", "\u672A\u627E\u5230\u5C0F\u7EA2\u4E66\u6807\u7B7E\u9875\uFF0C\u4EFB\u52A1\u6682\u505C");
-        state.state = "paused";
-        state.reason = "\u8BF7\u6253\u5F00\u5E76\u505C\u7559\u5728\u4E00\u4E2A\u5C0F\u7EA2\u4E66\u6807\u7B7E\u9875";
-        await saveStepState(state);
+        log2(state, "warn", "tab", "\u672A\u627E\u5230\u5C0F\u7EA2\u4E66\u6807\u7B7E\u9875\uFF0C\u4EFB\u52A1\u6682\u505C");
+        await pauseWithNotify2(state, "\u8BF7\u6253\u5F00\u5E76\u505C\u7559\u5728\u4E00\u4E2A\u5C0F\u7EA2\u4E66\u6807\u7B7E\u9875");
+        await saveStepState2(state);
         return;
       }
       void flushReporting().catch(() => void 0);
       const { state: pageState } = await sendC(state, tab.id, { type: "DETECT_STATE" });
       if (pageState === "captcha" || pageState === "login") {
-        log(state, "warn", "pause", `\u9875\u9762\u72B6\u6001 ${pageState}\uFF0C\u4EFB\u52A1\u6682\u505C\u7B49\u5F85\u4EBA\u5DE5\u5904\u7406`);
-        state.state = "paused";
-        state.reason = pageState === "captcha" ? "\u51FA\u73B0\u5B89\u5168\u9A8C\u8BC1\uFF0C\u8BF7\u4EBA\u5DE5\u5904\u7406\u540E\u6062\u590D" : "\u767B\u5F55\u5931\u6548\uFF0C\u8BF7\u624B\u52A8\u767B\u5F55\u540E\u6062\u590D";
-        await saveStepState(state);
+        log2(state, "warn", "pause", `\u9875\u9762\u72B6\u6001 ${pageState}\uFF0C\u4EFB\u52A1\u6682\u505C\u7B49\u5F85\u4EBA\u5DE5\u5904\u7406`);
+        await pauseWithNotify2(state, pageState === "captcha" ? "\u51FA\u73B0\u5B89\u5168\u9A8C\u8BC1\uFF0C\u8BF7\u4EBA\u5DE5\u5904\u7406\u540E\u6062\u590D" : "\u767B\u5F55\u5931\u6548\uFF0C\u8BF7\u624B\u52A8\u767B\u5F55\u540E\u6062\u590D");
+        await saveStepState2(state);
         return;
       }
       if (pageState !== "feed" && pageState !== "detail" && pageState !== "author_page") {
-        log(state, "warn", "page", `\u672A\u77E5\u9875\u9762\u72B6\u6001 ${pageState}\uFF0C\u672C\u8F6E\u8DF3\u8FC7`);
+        log2(state, "warn", "page", `\u672A\u77E5\u9875\u9762\u72B6\u6001 ${pageState}\uFF0C\u8FD4\u56DE\u4FE1\u606F\u6D41`);
+        await send(tab.id, { type: "NAVIGATE_BACK" }).catch(() => void 0);
+        await saveStepState2(state);
         return;
       }
       if (pageState === "author_page" && state.pendingFollow) {
@@ -5188,8 +6292,8 @@ var xhsExtBackground = (() => {
       if (state.activeAction?.done) {
         await send(tab.id, { type: "NAVIGATE_BACK" }).catch(() => void 0);
         state.activeAction = void 0;
-        log(state, "info", "nav", "\u5DF2\u8FD4\u56DE\u4FE1\u606F\u6D41\uFF0C\u7EE7\u7EED\u6D4F\u89C8");
-        await saveStepState(state);
+        log2(state, "info", "nav", "\u5DF2\u8FD4\u56DE\u4FE1\u606F\u6D41\uFF0C\u7EE7\u7EED\u6D4F\u89C8");
+        await saveStepState2(state);
         return;
       }
       if (state.activeAction) {
@@ -5200,9 +6304,9 @@ var xhsExtBackground = (() => {
         if (pageState !== "detail") {
           const href = state.activeAction.noteHref;
           if (!href) {
-            log(state, "warn", "action", `\u5E16\u5B50\u65E0\u94FE\u63A5\uFF0C\u8DF3\u8FC7\u6279\u6B21\uFF1A\u300C${truncate(state.activeAction.title, 25)}\u300D`);
+            log2(state, "warn", "action", `\u5E16\u5B50\u65E0\u94FE\u63A5\uFF0C\u8DF3\u8FC7\u6279\u6B21\uFF1A\u300C${truncate(state.activeAction.title, 25)}\u300D`);
             state.activeAction = void 0;
-            await saveStepState(state);
+            await saveStepState2(state);
             return;
           }
           const openResult = await sendC(state, tab.id, {
@@ -5211,15 +6315,15 @@ var xhsExtBackground = (() => {
             title: state.activeAction.title
           });
           if (!openResult.ok) {
-            log(state, "warn", "nav", `\u6253\u5F00\u5E16\u5B50\u5931\u8D25\uFF1A${openResult.reason ?? "\u672A\u77E5\u539F\u56E0"}\uFF0C\u8DF3\u8FC7\u6279\u6B21`);
+            log2(state, "warn", "nav", `\u6253\u5F00\u5E16\u5B50\u5931\u8D25\uFF1A${openResult.reason ?? "\u672A\u77E5\u539F\u56E0"}\uFF0C\u8DF3\u8FC7\u6279\u6B21`);
             state.activeAction = void 0;
-            await saveStepState(state);
+            await saveStepState2(state);
             return;
           }
           if (openResult.opened !== false) {
-            log(state, "info", "nav", `\u5DF2\u6253\u5F00\u5E16\u5B50\u8BE6\u60C5\uFF0C\u51C6\u5907\u6267\u884C ${state.activeAction.actions.map((a) => a.action).join("\u2192")}`);
+            log2(state, "info", "nav", `\u5DF2\u6253\u5F00\u5E16\u5B50\u8BE6\u60C5\uFF0C\u51C6\u5907\u6267\u884C ${state.activeAction.actions.map((a) => a.action).join("\u2192")}`);
           }
-          await saveStepState(state);
+          await saveStepState2(state);
           return;
         }
         await executeBatchInDetail(state, config, tab.id);
@@ -5238,23 +6342,24 @@ var xhsExtBackground = (() => {
           ...first,
           actions: deduped
         };
-        log(state, "info", "action", `\u51C6\u5907\u6253\u5F00\u5E16\u5B50\u6267\u884C\uFF1A${state.activeAction.actions.map((a) => a.action).join("\u2192")}\u300C${truncate(state.activeAction.title, 25)}\u300D`);
-        await saveStepState(state);
+        log2(state, "info", "action", `\u51C6\u5907\u6253\u5F00\u5E16\u5B50\u6267\u884C\uFF1A${state.activeAction.actions.map((a) => a.action).join("\u2192")}\u300C${truncate(state.activeAction.title, 25)}\u300D`);
+        await saveStepState2(state);
         return;
       }
       if (pageState !== "feed") {
         await send(tab.id, { type: "NAVIGATE_BACK" }).catch(() => void 0);
-        log(state, "info", "nav", "\u5DF2\u8FD4\u56DE\u4FE1\u606F\u6D41");
-        await saveStepState(state);
+        log2(state, "info", "nav", "\u5DF2\u8FD4\u56DE\u4FE1\u606F\u6D41");
+        await saveStepState2(state);
         return;
       }
       if (state.queue.length === 0) {
         if (state.summary.cardsScanned >= config.task.maxCardsPerSession) {
           state.state = "finished";
-          log(state, "info", "run", `\u5DF2\u626B\u63CF ${state.summary.cardsScanned} \u5F20\u5361\u7247\uFF0C\u8FBE\u5230\u914D\u7F6E\u6570\u91CF\uFF0C\u4EFB\u52A1\u7ED3\u675F`);
-          await saveStepState(state);
-          await store.finishRun(state.runId, state.summary);
+          log2(state, "info", "run", `\u5DF2\u626B\u63CF ${state.summary.cardsScanned} \u5F20\u5361\u7247\uFF0C\u8FBE\u5230\u914D\u7F6E\u6570\u91CF\uFF0C\u4EFB\u52A1\u7ED3\u675F`);
+          await saveStepState2(state);
+          await store2.finishRun(state.runId, state.summary);
           await reportRun(state, config, "finished");
+          await pushNotify(state, "finished", `\u5DF2\u626B\u63CF ${state.summary.cardsScanned} \u5F20\u5361\u7247\uFF0C\u8FBE\u5230\u914D\u7F6E\u6570\u91CF`);
           return;
         }
         const result = await sendC(state, tab.id, { type: "COLLECT_CARDS" });
@@ -5269,61 +6374,61 @@ var xhsExtBackground = (() => {
         if (result.cards.length === 0 || state.queue.length === 0) {
           state.emptyScrolls = (state.emptyScrolls ?? 0) + 1;
           if (state.emptyScrolls >= 3) {
-            log(state, "info", "feed", "\u8FDE\u7EED\u591A\u5C4F\u65E0\u65B0\u5361\u7247\uFF0C\u56DE\u5230\u9876\u90E8\u91CD\u65B0\u6D4F\u89C8");
+            log2(state, "info", "feed", "\u8FDE\u7EED\u591A\u5C4F\u65E0\u65B0\u5361\u7247\uFF0C\u56DE\u5230\u9876\u90E8\u91CD\u65B0\u6D4F\u89C8");
             await send(tab.id, { type: "SCROLL_TO_TOP" }).catch(() => void 0);
             state.emptyScrolls = 0;
           } else {
-            log(state, "info", "feed", `\u672C\u5C4F\u65E0\u65B0\u5361\u7247\uFF0C\u6EDA\u52A8\u52A0\u8F7D\u4E0B\u4E00\u5C4F\uFF08${state.emptyScrolls}/3\uFF09`);
+            log2(state, "info", "feed", `\u672C\u5C4F\u65E0\u65B0\u5361\u7247\uFF0C\u6EDA\u52A8\u52A0\u8F7D\u4E0B\u4E00\u5C4F\uFF08${state.emptyScrolls}/3\uFF09`);
             await sendC(state, tab.id, { type: "SCROLL_ONCE", pauseMs: config.task.scrollPauseMs });
           }
         } else {
           state.emptyScrolls = 0;
         }
-        await saveStepState(state);
+        await saveStepState2(state);
         return;
       }
       const item = state.queue.shift();
       const card = state.cardsCache?.[item.cardHash];
       if (!card) {
-        await saveStepState(state);
+        await saveStepState2(state);
         return;
       }
       state.summary.cardsScanned += 1;
       if (state.summary.cardsScanned >= config.task.maxCardsPerSession) {
         state.state = "finished";
-        log(state, "info", "run", `\u5DF2\u626B\u63CF ${state.summary.cardsScanned} \u5F20\u5361\u7247\uFF0C\u8FBE\u5230\u914D\u7F6E\u6570\u91CF\uFF0C\u4EFB\u52A1\u7ED3\u675F`);
-        await saveStepState(state);
-        await store.finishRun(state.runId, state.summary);
+        log2(state, "info", "run", `\u5DF2\u626B\u63CF ${state.summary.cardsScanned} \u5F20\u5361\u7247\uFF0C\u8FBE\u5230\u914D\u7F6E\u6570\u91CF\uFF0C\u4EFB\u52A1\u7ED3\u675F`);
+        await saveStepState2(state);
+        await store2.finishRun(state.runId, state.summary);
         await reportRun(state, config, "finished");
+        await pushNotify(state, "finished", `\u5DF2\u626B\u63CF ${state.summary.cardsScanned} \u5F20\u5361\u7247\uFF0C\u8FBE\u5230\u914D\u7F6E\u6570\u91CF`);
         return;
       }
-      await saveStepState(state);
-      const isNew = await store.registerPost(card, item.cardHash);
+      await saveStepState2(state);
+      const isNew = await store2.registerPost(card, item.cardHash);
       if (!isNew) {
         state.summary.cardsSkippedDuplicate += 1;
-        log(state, "info", "filter", `\u8DF3\u8FC7\u91CD\u590D\u5361\u7247\uFF1A${truncate(card.title, 30)}`);
-        await saveStepState(state);
+        log2(state, "info", "filter", `\u8DF3\u8FC7\u91CD\u590D\u5361\u7247\uFF1A${truncate(card.title, 30)}`);
+        await saveStepState2(state);
         return;
       }
       const prefilter = policy.prefilter(card);
       if (prefilter.blocked) {
         state.summary.cardsSkippedExcluded += 1;
-        await store.updatePostStatus(item.cardHash, "excluded");
-        log(state, "info", "filter", `\u8DF3\u8FC7\u300C${truncate(card.title, 30)}\u300D\uFF1A${prefilter.reason}`);
-        await saveStepState(state);
+        await store2.updatePostStatus(item.cardHash, "excluded");
+        log2(state, "info", "filter", `\u8DF3\u8FC7\u300C${truncate(card.title, 30)}\u300D\uFF1A${prefilter.reason}`);
+        await saveStepState2(state);
         return;
       }
       if (config.task.stage === 1) {
-        log(state, "info", "probe", `\u5019\u9009\uFF1A${truncate(card.title, 50)} @${card.authorName}`, { href: card.noteHref });
-        await saveStepState(state);
+        log2(state, "info", "probe", `\u5019\u9009\uFF1A${truncate(card.title, 50)} @${card.authorName}`, { href: card.noteHref });
+        await saveStepState2(state);
         return;
       }
       const ai = buildAI(config);
       if (!ai) {
-        log(state, "warn", "ai", "\u672A\u914D\u7F6E API \u5BC6\u94A5\uFF0C\u9636\u6BB5 2/3 \u65E0\u6CD5\u5224\u5B9A");
-        state.state = "paused";
-        state.reason = "\u8BF7\u5728 side panel \u914D\u7F6E API \u5BC6\u94A5";
-        await saveStepState(state);
+        log2(state, "warn", "ai", "\u672A\u914D\u7F6E API \u5BC6\u94A5\uFF0C\u9636\u6BB5 2/3 \u65E0\u6CD5\u5224\u5B9A");
+        await pauseWithNotify2(state, "\u8BF7\u5728 side panel \u914D\u7F6E API \u5BC6\u94A5");
+        await saveStepState2(state);
         return;
       }
       let decision;
@@ -5335,40 +6440,39 @@ var xhsExtBackground = (() => {
           if (fetched?.dataUrl) {
             image = { url: fetched.dataUrl };
             visionBytes = fetched.bytes ?? 0;
-            log(state, "info", "vision", `\u5C01\u9762\u56FE\u5DF2\u52A0\u8F7D\u5E76\u538B\u7F29\uFF1A${(visionBytes / 1024).toFixed(1)} KB\uFF0C\u968F\u6807\u9898\u4E00\u8D77\u53D1\u7ED9\u6A21\u578B`);
+            log2(state, "info", "vision", `\u5C01\u9762\u56FE\u5DF2\u52A0\u8F7D\u5E76\u538B\u7F29\uFF1A${(visionBytes / 1024).toFixed(1)} KB\uFF0C\u968F\u6807\u9898\u4E00\u8D77\u53D1\u7ED9\u6A21\u578B`);
           } else {
-            log(state, "info", "vision", `\u5C01\u9762\u56FE\u83B7\u53D6\u5931\u8D25\uFF0C\u672C\u6B21\u4EC5\u7528\u6807\u9898/\u6458\u8981\u5224\u65AD\uFF1A${card.coverUrl.slice(0, 80)}`);
+            log2(state, "info", "vision", `\u5C01\u9762\u56FE\u83B7\u53D6\u5931\u8D25\uFF0C\u672C\u6B21\u4EC5\u7528\u6807\u9898/\u6458\u8981\u5224\u65AD\uFF1A${card.coverUrl.slice(0, 80)}`);
           }
         } else if (!config.ai.enableVision) {
-          log(state, "info", "vision", "\u56FE\u7247\u8BC6\u522B\u5DF2\u5173\u95ED\uFF0C\u672C\u6B21\u4EC5\u7528\u6587\u672C\u5224\u65AD");
+          log2(state, "info", "vision", "\u56FE\u7247\u8BC6\u522B\u5DF2\u5173\u95ED\uFF0C\u672C\u6B21\u4EC5\u7528\u6587\u672C\u5224\u65AD");
         } else {
-          log(state, "info", "vision", "\u8BE5\u5361\u7247\u65E0\u5C01\u9762\u56FE\uFF0C\u672C\u6B21\u4EC5\u7528\u6587\u672C\u5224\u65AD");
+          log2(state, "info", "vision", "\u8BE5\u5361\u7247\u65E0\u5C01\u9762\u56FE\uFF0C\u672C\u6B21\u4EC5\u7528\u6587\u672C\u5224\u65AD");
         }
         const started = Date.now();
         decision = await ai.decide(card, config.task.interestTopics, image);
         const elapsed = Date.now() - started;
         state.summary.decisionsMade += 1;
-        await store.saveDecision(state.runId, item.cardHash, config.ai.model, PROMPT_VERSION, decision);
-        log(state, "info", "vision", image ? `\u56FE\u50CF\u5206\u6790\u5B8C\u6210\uFF08${elapsed}ms\uFF09\xB7 \u6A21\u578B\u8BC6\u522B\u4E3B\u9898\uFF1A${decision.topics.join("\u3001") || "\u65E0"} \xB7 ${decision.reason}` : `\u6587\u672C\u5206\u6790\u5B8C\u6210\uFF08${elapsed}ms\uFF09\xB7 ${decision.reason}`);
-        log(state, "info", "decision", `\u300C${truncate(card.title, 30)}\u300D\u76F8\u5173 ${decision.relevance_score.toFixed(2)} / \u7F6E\u4FE1 ${decision.confidence.toFixed(2)} \u2192 ${decision.suggested_actions.join(",") || "\u65E0"}`);
-        await saveStepState(state);
+        await store2.saveDecision(state.runId, item.cardHash, config.ai.model, PROMPT_VERSION, decision);
+        log2(state, "info", "vision", image ? `\u56FE\u50CF\u5206\u6790\u5B8C\u6210\uFF08${elapsed}ms\uFF09\xB7 \u6A21\u578B\u8BC6\u522B\u4E3B\u9898\uFF1A${decision.topics.join("\u3001") || "\u65E0"} \xB7 ${decision.reason}` : `\u6587\u672C\u5206\u6790\u5B8C\u6210\uFF08${elapsed}ms\uFF09\xB7 ${decision.reason}`);
+        log2(state, "info", "decision", `\u300C${truncate(card.title, 30)}\u300D\u76F8\u5173 ${decision.relevance_score.toFixed(2)} / \u7F6E\u4FE1 ${decision.confidence.toFixed(2)} \u2192 ${decision.suggested_actions.join(",") || "\u65E0"}`);
+        await saveStepState2(state);
       } catch (err) {
         if (err instanceof AIError && err.kind === "rate_limit") {
-          state.state = "paused";
-          state.reason = "AI \u89E6\u53D1\u9650\u901F\u6216\u65E5\u9650\u989D";
+          await pauseWithNotify2(state, "AI \u89E6\u53D1\u9650\u901F\u6216\u65E5\u9650\u989D");
         }
-        log(state, "error", "ai", `AI \u5224\u5B9A\u5931\u8D25\uFF1A${err.message}`);
-        await saveStepState(state);
+        log2(state, "error", "ai", `AI \u5224\u5B9A\u5931\u8D25\uFF1A${err.message}`);
+        await saveStepState2(state);
         return;
       }
       const verdict = policy.evaluate(decision);
       for (const r of verdict.rejected) {
-        log(state, "info", "policy", `\u62D2\u7EDD ${r.action}\uFF1A${r.reason}`);
+        log2(state, "info", "policy", `\u62D2\u7EDD ${r.action}\uFF1A${r.reason}`);
       }
       if (policy.canDraftComment(decision) && decision.comment_draft) {
-        await store.saveDraft(state.runId, item.cardHash, card.title, card.noteHref, decision.comment_draft);
+        await store2.saveDraft(state.runId, item.cardHash, card.title, card.noteHref, decision.comment_draft);
         state.summary.draftsCreated += 1;
-        log(state, "info", "draft", `\u751F\u6210\u8349\u7A3F\uFF1A${truncate(decision.comment_draft, 40)}`);
+        log2(state, "info", "draft", `\u751F\u6210\u8349\u7A3F\uFF1A${truncate(decision.comment_draft, 40)}`);
       }
       state.pendingActions ??= [];
       state.pendingActions.push(...verdict.approved.map((action) => ({
@@ -5390,20 +6494,19 @@ var xhsExtBackground = (() => {
           noteHref: card.noteHref,
           commentText: decision.comment_draft
         });
-        log(state, "warn", "comment", "\u81EA\u52A8\u8BC4\u8BBA\u5DF2\u5F00\u542F\uFF1A\u5C06\u6253\u5F00\u5E16\u5B50\u8BE6\u60C5\u9875\u53D1\u5E03\u8BC4\u8BBA\uFF08\u8BF7\u786E\u8BA4\u5E73\u53F0\u653F\u7B56\u5141\u8BB8\uFF09");
+        log2(state, "warn", "comment", "\u81EA\u52A8\u8BC4\u8BBA\u5DF2\u5F00\u542F\uFF1A\u5C06\u6253\u5F00\u5E16\u5B50\u8BE6\u60C5\u9875\u53D1\u5E03\u8BC4\u8BBA\uFF08\u8BF7\u786E\u8BA4\u5E73\u53F0\u653F\u7B56\u5141\u8BB8\uFF09");
       }
       if (state.pendingActions.length) {
-        log(state, "info", "action", `\u5DF2\u5165\u961F\u52A8\u4F5C\uFF1A${state.pendingActions.map((a) => a.commentText ? "comment" : a.action).join("\u3001")}`);
-        await saveStepState(state);
+        log2(state, "info", "action", `\u5DF2\u5165\u961F\u52A8\u4F5C\uFF1A${state.pendingActions.map((a) => a.commentText ? "comment" : a.action).join("\u3001")}`);
+        await saveStepState2(state);
       }
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
       const state = await getState().catch(() => null);
       if (state && state.state === "running") {
-        state.state = "paused";
-        state.reason = `\u6267\u884C\u5F02\u5E38\uFF1A${reason}`;
-        log(state, "error", "run", state.reason);
-        await saveStepState(state).catch(() => void 0);
+        await pauseWithNotify2(state, `\u6267\u884C\u5F02\u5E38\uFF1A${reason}`);
+        log2(state, "error", "run", state.reason);
+        await saveStepState2(state).catch(() => void 0);
       }
       console.error("[step] \u672A\u6355\u83B7\u5F02\u5E38", err);
     } finally {
@@ -5431,11 +6534,11 @@ var xhsExtBackground = (() => {
       comment: config.ai.autoComment && config.task.stage === 3
     }).catch(async (err) => {
       if (config.task.skipOnFailure) {
-        log(state, "warn", "action", `\u6279\u6B21\u6267\u884C\u5F02\u5E38\uFF0C\u5DF2\u5F00\u542F\u300C\u51FA\u9519\u8DF3\u8FC7\u300D\uFF1A\u8DF3\u8FC7\u8BE5\u5E16\u5B50\u7EE7\u7EED\uFF08${err instanceof Error ? err.message : String(err)}\uFF09`);
+        log2(state, "warn", "action", `\u6279\u6B21\u6267\u884C\u5F02\u5E38\uFF0C\u5DF2\u5F00\u542F\u300C\u51FA\u9519\u8DF3\u8FC7\u300D\uFF1A\u8DF3\u8FC7\u8BE5\u5E16\u5B50\u7EE7\u7EED\uFF08${err instanceof Error ? err.message : String(err)}\uFF09`);
         state.state = "running";
         state.reason = void 0;
         state.activeAction.done = true;
-        await saveStepState(state);
+        await saveStepState2(state);
         return { results: [] };
       }
       throw err;
@@ -5446,15 +6549,14 @@ var xhsExtBackground = (() => {
       if (action === "comment") {
         if (r.ok) {
           state.summary.commentsPublished += 1;
-          await store.saveComment(state.runId, task.cardHash, "confirmed");
-          log(state, "action", "comment", `\u8BC4\u8BBA\u5DF2\u53D1\u5E03\uFF1A${truncate(pending2.find((a) => a.action === "comment")?.text ?? "", 30)}`);
+          await store2.saveComment(state.runId, task.cardHash, "confirmed");
+          log2(state, "action", "comment", `\u8BC4\u8BBA\u5DF2\u53D1\u5E03\uFF1A${truncate(pending2.find((a) => a.action === "comment")?.text ?? "", 30)}`);
         } else {
-          log(state, "error", "comment", `\u8BC4\u8BBA\u53D1\u5E03\u5931\u8D25\uFF1A${r.reason ?? "\u672A\u77E5\u539F\u56E0"}`);
+          log2(state, "error", "comment", `\u8BC4\u8BBA\u53D1\u5E03\u5931\u8D25\uFF1A${r.reason ?? "\u672A\u77E5\u539F\u56E0"}`);
           if (config.task.skipOnFailure) {
-            log(state, "warn", "comment", "\u5DF2\u5F00\u542F\u300C\u51FA\u9519\u8DF3\u8FC7\u300D\uFF1A\u8DF3\u8FC7\u8BE5\u5E16\u5B50\u7EE7\u7EED\u6267\u884C");
+            log2(state, "warn", "comment", "\u5DF2\u5F00\u542F\u300C\u51FA\u9519\u8DF3\u8FC7\u300D\uFF1A\u8DF3\u8FC7\u8BE5\u5E16\u5B50\u7EE7\u7EED\u6267\u884C");
           } else {
-            state.state = "paused";
-            state.reason = `\u81EA\u52A8\u8BC4\u8BBA\u5931\u8D25\uFF1A${r.reason ?? "\u672A\u77E5\u539F\u56E0"}\uFF0C\u8BF7\u4EBA\u5DE5\u68C0\u67E5\u540E\u6062\u590D`;
+            await pauseWithNotify2(state, `\u81EA\u52A8\u8BC4\u8BBA\u5931\u8D25\uFF1A${r.reason ?? "\u672A\u77E5\u539F\u56E0"}\uFF0C\u8BF7\u4EBA\u5DE5\u68C0\u67E5\u540E\u6062\u590D`);
           }
         }
         continue;
@@ -5464,20 +6566,20 @@ var xhsExtBackground = (() => {
         if (outcome2 === "confirmed") {
           state.summary.actionsConfirmed += 1;
           state.summary.followConfirmed += 1;
-          log(state, "action", "follow", `\u5173\u6CE8\u6210\u529F${r.diag ? ` \xB7 ${r.diag}` : ""}`);
+          log2(state, "action", "follow", `\u5173\u6CE8\u6210\u529F${r.diag ? ` \xB7 ${r.diag}` : ""}`);
         } else if (outcome2 === "unknown") {
           state.summary.actionsUnknown += 1;
-          log(state, "warn", "follow", "\u5173\u6CE8\u7ED3\u679C\u4E0D\u786E\u5B9A\uFF0C\u8BF7\u4EBA\u5DE5\u786E\u8BA4");
+          log2(state, "warn", "follow", "\u5173\u6CE8\u7ED3\u679C\u4E0D\u786E\u5B9A\uFF0C\u8BF7\u4EBA\u5DE5\u786E\u8BA4");
         } else if (outcome2 !== "already") {
-          log(state, "warn", "action", `\u5173\u6CE8\u5931\u8D25\uFF1A${r.failureReason ?? "\u672A\u77E5\u539F\u56E0"}`);
+          log2(state, "warn", "action", `\u5173\u6CE8\u5931\u8D25\uFF1A${r.failureReason ?? "\u672A\u77E5\u539F\u56E0"}`);
         }
-        await store.saveAction(state.runId, task.cardHash, "follow", outcome2, null, null, r.failureReason);
-        await saveStepState(state);
+        await store2.saveAction(state.runId, task.cardHash, "follow", outcome2, null, null, r.failureReason);
+        await saveStepState2(state);
         continue;
       }
       const outcome = r.outcome ?? "failed";
-      await store.saveAction(state.runId, task.cardHash, action, outcome, r.stateBefore ?? null, r.stateAfter ?? null, r.failureReason);
-      log(
+      await store2.saveAction(state.runId, task.cardHash, action, outcome, r.stateBefore ?? null, r.stateAfter ?? null, r.failureReason);
+      log2(
         state,
         outcome === "confirmed" ? "action" : "warn",
         "action",
@@ -5490,32 +6592,31 @@ var xhsExtBackground = (() => {
         if (action === "favorite") {
           const selected = await sendC(state, tabId, { type: "SELECT_FOLDER", folder: config.task.favoriteFolder });
           if (selected.ok) {
-            log(state, "info", "favorite", `\u5DF2\u9009\u62E9\u6536\u85CF\u5939\u300C${config.task.favoriteFolder}\u300D`);
+            log2(state, "info", "favorite", `\u5DF2\u9009\u62E9\u6536\u85CF\u5939\u300C${config.task.favoriteFolder}\u300D`);
           } else {
-            log(state, "info", "favorite", "\u672A\u51FA\u73B0\u53EF\u9009\u62E9\u7684\u6536\u85CF\u5939\u5F39\u7A97\uFF0C\u6536\u85CF\u5DF2\u5B8C\u6210");
+            log2(state, "info", "favorite", "\u672A\u51FA\u73B0\u53EF\u9009\u62E9\u7684\u6536\u85CF\u5939\u5F39\u7A97\uFF0C\u6536\u85CF\u5DF2\u5B8C\u6210");
           }
         }
       } else if (outcome === "unknown") {
         state.summary.actionsUnknown += 1;
         if (config.task.skipOnFailure) {
-          log(state, "warn", "action", `${action} \u7ED3\u679C\u672A\u77E5\uFF0C\u5DF2\u5F00\u542F\u300C\u51FA\u9519\u8DF3\u8FC7\u300D\uFF1A\u8DF3\u8FC7\u8BE5\u5E16\u5B50\u7EE7\u7EED`);
+          log2(state, "warn", "action", `${action} \u7ED3\u679C\u672A\u77E5\uFF0C\u5DF2\u5F00\u542F\u300C\u51FA\u9519\u8DF3\u8FC7\u300D\uFF1A\u8DF3\u8FC7\u8BE5\u5E16\u5B50\u7EE7\u7EED`);
         } else {
-          state.state = "paused";
-          state.reason = `${action} \u7ED3\u679C\u4E0D\u786E\u5B9A\uFF0C\u8BF7\u4EBA\u5DE5\u786E\u8BA4\u540E\u6062\u590D`;
-          log(state, "warn", "action", `${action} \u7ED3\u679C\u672A\u77E5\uFF0C\u4EFB\u52A1\u6682\u505C`);
+          await pauseWithNotify2(state, `${action} \u7ED3\u679C\u4E0D\u786E\u5B9A\uFF0C\u8BF7\u4EBA\u5DE5\u786E\u8BA4\u540E\u6062\u590D`);
+          log2(state, "warn", "action", `${action} \u7ED3\u679C\u672A\u77E5\uFF0C\u4EFB\u52A1\u6682\u505C`);
         }
       } else if (outcome === "failed") {
         state.summary.actionsFailed += 1;
-        log(state, "error", "action", `${action} \u5931\u8D25\uFF1A${r.failureReason}`);
-        if (config.task.skipOnFailure) log(state, "warn", "action", "\u5DF2\u5F00\u542F\u300C\u51FA\u9519\u8DF3\u8FC7\u300D\uFF1A\u8DF3\u8FC7\u8BE5\u5E16\u5B50\u7EE7\u7EED\u6267\u884C");
+        log2(state, "error", "action", `${action} \u5931\u8D25\uFF1A${r.failureReason}`);
+        if (config.task.skipOnFailure) log2(state, "warn", "action", "\u5DF2\u5F00\u542F\u300C\u51FA\u9519\u8DF3\u8FC7\u300D\uFF1A\u8DF3\u8FC7\u8BE5\u5E16\u5B50\u7EE7\u7EED\u6267\u884C");
       }
-      await saveStepState(state);
+      await saveStepState2(state);
     }
     state.activeAction.done = true;
-    log(state, "info", "action", `\u6279\u6B21\u6267\u884C\u5B8C\u6210\uFF1A${actions.map((a) => a.action).join("\u2192")}\u300C${truncate(task.title, 25)}\u300D`);
-    await saveStepState(state);
+    log2(state, "info", "action", `\u6279\u6B21\u6267\u884C\u5B8C\u6210\uFF1A${actions.map((a) => a.action).join("\u2192")}\u300C${truncate(task.title, 25)}\u300D`);
+    await saveStepState2(state);
   }
-  function reportingConfig(config) {
+  function reportingConfig2(config) {
     const { reporting } = config;
     if (!reporting.endpoint || !reporting.token) return null;
     return {
@@ -5528,13 +6629,13 @@ var xhsExtBackground = (() => {
     };
   }
   async function reportRun(state, config, status) {
-    const rc = reportingConfig(config);
+    const rc = reportingConfig2(config);
     if (!rc) {
-      log(state, "info", "report", "\u672A\u914D\u7F6E\u4E0A\u62A5\u5730\u5740\u6216 token\uFF0C\u8DF3\u8FC7\u6570\u636E\u4E0A\u62A5");
+      log2(state, "info", "report", "\u672A\u914D\u7F6E\u4E0A\u62A5\u5730\u5740\u6216 token\uFF0C\u8DF3\u8FC7\u6570\u636E\u4E0A\u62A5");
       return;
     }
     try {
-      const rows = await store.listActionsByRun?.(state.runId) ?? [];
+      const rows = await store2.listActionsByRun?.(state.runId) ?? [];
       const report = buildReport({
         actionRows: rows,
         summary: { ...state.summary, runId: state.runId, startedAt: state.startedAt, finishedAt: (/* @__PURE__ */ new Date()).toISOString() },
@@ -5557,36 +6658,70 @@ var xhsExtBackground = (() => {
         `\u5173\u6CE8 ${okCount(counts.follow)}\uFF08\u786E\u8BA4 ${counts.follow.confirmed}/\u5DF2\u5B58\u5728 ${counts.follow.already}/\u5931\u8D25 ${counts.follow.failed}\uFF09`,
         `\u8BC4\u8BBA\u8349\u7A3F ${counts.comment.drafted}/\u5DF2\u53D1\u5E03 ${counts.comment.published}`
       ].join(" \xB7 ");
-      log(state, "info", "report", `\u51C6\u5907\u4E0A\u62A5\u5230 ${rc.endpoint}\uFF1A${detail}`);
+      log2(state, "info", "report", `\u51C6\u5907\u4E0A\u62A5\u5230 ${rc.endpoint}\uFF1A${detail}`);
       const result = await submit(rc, report);
       if (result.ok) {
-        log(state, "info", "report", `\u4E0A\u62A5\u6210\u529F\uFF08HTTP ${result.status ?? 200}\uFF09\uFF1A\u540E\u53F0\u5DF2\u8BB0\u5F55 runId=${report.runId}`);
+        log2(state, "info", "report", `\u4E0A\u62A5\u6210\u529F\uFF08HTTP ${result.status ?? 200}\uFF09\uFF1A\u540E\u53F0\u5DF2\u8BB0\u5F55 runId=${report.runId}`);
       } else {
-        log(state, "warn", "report", `\u4E0A\u62A5\u5931\u8D25\uFF1A${result.error ?? "\u672A\u77E5\u9519\u8BEF"}\uFF1B\u6570\u636E\u5DF2\u5B58\u5165\u672C\u5730 outbox\uFF0C\u7A0D\u540E\u81EA\u52A8\u8865\u62A5`);
+        log2(state, "warn", "report", `\u4E0A\u62A5\u5931\u8D25\uFF1A${result.error ?? "\u672A\u77E5\u9519\u8BEF"}\uFF1B\u6570\u636E\u5DF2\u5B58\u5165\u672C\u5730 outbox\uFF0C\u7A0D\u540E\u81EA\u52A8\u8865\u62A5`);
       }
     } catch (err) {
-      log(state, "error", "report", `\u4E0A\u62A5\u8FC7\u7A0B\u51FA\u9519\uFF08\u4E0D\u5F71\u54CD\u4EFB\u52A1\u7ED3\u679C\uFF09\uFF1A${err.message}`);
+      log2(state, "error", "report", `\u4E0A\u62A5\u8FC7\u7A0B\u51FA\u9519\uFF08\u4E0D\u5F71\u54CD\u4EFB\u52A1\u7ED3\u679C\uFF09\uFF1A${err.message}`);
     }
     await saveState(state);
   }
   async function flushReporting() {
-    const rc = reportingConfig(await getConfig());
+    const rc = reportingConfig2(await getConfig());
     if (!rc) return;
     await flush(rc);
+  }
+  function summaryForNotify(state) {
+    const s = state.summary;
+    return {
+      \u626B\u63CF: s.cardsScanned,
+      \u5224\u5B9A: s.decisionsMade,
+      \u70B9\u8D5E: s.likeConfirmed,
+      \u6536\u85CF: s.favoriteConfirmed,
+      \u5173\u6CE8: s.followConfirmed,
+      \u8BC4\u8BBA: s.commentsPublished,
+      \u672A\u77E5: s.actionsUnknown,
+      \u5931\u8D25: s.actionsFailed
+    };
+  }
+  async function pushNotify(state, status, reason) {
+    try {
+      const config = await getConfig();
+      const result = await notifyTask(config, {
+        runId: state.runId,
+        taskLabel: "\u4FE1\u606F\u6D41\u4E92\u52A8\u4EFB\u52A1",
+        status,
+        reason,
+        stats: summaryForNotify(state),
+        accountLabel: config.reporting.accountLabel || void 0
+      });
+      if (result.ok) log2(state, "info", "notify", "\u4F01\u4E1A\u5FAE\u4FE1\u63A8\u9001\u6210\u529F");
+      else if (!result.skipped) log2(state, "warn", "notify", `\u4F01\u4E1A\u5FAE\u4FE1\u63A8\u9001\u5931\u8D25\uFF1A${result.error}`);
+    } catch (err) {
+      log2(state, "warn", "notify", `\u4F01\u4E1A\u5FAE\u4FE1\u63A8\u9001\u51FA\u9519\uFF1A${err.message}`);
+    }
+  }
+  async function pauseWithNotify2(state, reason) {
+    state.state = "paused";
+    state.reason = reason;
+    await pushNotify(state, "paused", reason);
   }
   async function handlePendingFollow(state, tabId) {
     if (!state.pendingFollow) return false;
     const result = await sendC(state, tabId, { type: "EXECUTE_FOLLOW", name: state.pendingFollow.name });
     const cardHash = state.pendingFollow.cardHash;
-    await store.saveAction(state.runId, cardHash, "follow", result.outcome, null, null, result.failureReason);
+    await store2.saveAction(state.runId, cardHash, "follow", result.outcome, null, null, result.failureReason);
     if (result.outcome === "confirmed") {
       state.summary.actionsConfirmed += 1;
       state.summary.followConfirmed += 1;
     }
     if (result.outcome === "unknown") {
       state.summary.actionsUnknown += 1;
-      state.state = "paused";
-      state.reason = "\u5173\u6CE8\u7ED3\u679C\u4E0D\u786E\u5B9A\uFF0C\u8BF7\u4EBA\u5DE5\u786E\u8BA4\u540E\u6062\u590D";
+      await pauseWithNotify2(state, "\u5173\u6CE8\u7ED3\u679C\u4E0D\u786E\u5B9A\uFF0C\u8BF7\u4EBA\u5DE5\u786E\u8BA4\u540E\u6062\u590D");
     }
     state.pendingFollow = void 0;
     await send(tabId, { type: "NAVIGATE_BACK" });
@@ -5599,6 +6734,7 @@ var xhsExtBackground = (() => {
   });
   chrome.alarms.onAlarm.addListener((alarm) => {
     if (alarm.name === ALARM) void step();
+    onLeadAlarm(alarm);
   });
   chrome.runtime.onStartup.addListener(() => {
     void chrome.alarms.create(ALARM, { periodInMinutes: 0.5 });
@@ -5615,7 +6751,7 @@ var xhsExtBackground = (() => {
               reason: state?.reason,
               stage: state?.stage ?? 0,
               summary: state?.summary ?? {},
-              totals: await store.totalsByAction(),
+              totals: await store2.totalsByAction(),
               events: state?.events ?? [],
               tabActive: Boolean(tab?.active)
             });
@@ -5624,6 +6760,23 @@ var xhsExtBackground = (() => {
           case "GET_CONFIG":
             sendResponse(await getConfig());
             break;
+          case "LIST_ACCOUNTS": {
+            const config = await getConfig();
+            try {
+              const response = await fetch(`${config.reporting.endpoint.replace(/\/$/, "")}/api/v1/accounts`, {
+                headers: { Authorization: `Bearer ${config.reporting.token}` }
+              });
+              if (!response.ok) {
+                sendResponse({ ok: false, error: `HTTP ${response.status}`, accounts: [] });
+                break;
+              }
+              const data = await response.json();
+              sendResponse({ ok: true, accounts: (data.items ?? []).map((a) => ({ id: String(a.id), label: String(a.label) })) });
+            } catch (err) {
+              sendResponse({ ok: false, error: err.message, accounts: [] });
+            }
+            break;
+          }
           case "SET_CONFIG": {
             const config = await getConfig();
             const patch = msg.config;
@@ -5656,16 +6809,16 @@ var xhsExtBackground = (() => {
               break;
             }
             try {
-              await withTimeout(send(tab.id, { type: "PING" }), 3e3, "\u5185\u5BB9\u811A\u672C\u54CD\u5E94\u8D85\u65F6");
+              await withTimeout2(send(tab.id, { type: "PING" }), 3e3, "\u5185\u5BB9\u811A\u672C\u54CD\u5E94\u8D85\u65F6");
             } catch {
               sendResponse({ ok: false, reason: "\u672A\u68C0\u6D4B\u5230\u5185\u5BB9\u811A\u672C\uFF0C\u8BF7\u5237\u65B0\u5C0F\u7EA2\u4E66\u6807\u7B7E\u9875\u540E\u518D\u542F\u52A8\uFF08\u6269\u5C55\u521A\u5B89\u88C5/\u66F4\u65B0\u65F6\u9700\u8981\uFF09" });
               break;
             }
             const state = emptyState(config.task.stage);
             state.state = "running";
-            log(state, "info", "run", `\u4EFB\u52A1\u5F00\u59CB\uFF1A\u9636\u6BB5 ${config.task.stage} \xB7 \u5174\u8DA3 ${config.task.interestTopics.join("\u3001")}`);
+            log2(state, "info", "run", `\u4EFB\u52A1\u5F00\u59CB\uFF1A\u9636\u6BB5 ${config.task.stage} \xB7 \u5174\u8DA3 ${config.task.interestTopics.join("\u3001")}`);
             await saveState(state);
-            await store.saveRun(state.runId, config.task.stage, state.summary, state.startedAt);
+            await store2.saveRun(state.runId, config.task.stage, state.summary, state.startedAt);
             await chrome.alarms.create(ALARM, { periodInMinutes: 0.5 });
             await step().catch(() => void 0);
             const latest = await getState();
@@ -5689,7 +6842,7 @@ var xhsExtBackground = (() => {
               state.reason = void 0;
               state.pendingActions = [];
               state.activeAction = void 0;
-              log(state, "info", "run", "\u4EFB\u52A1\u5DF2\u6062\u590D");
+              log2(state, "info", "run", "\u4EFB\u52A1\u5DF2\u6062\u590D");
               await saveState(state);
               await step();
             }
@@ -5704,28 +6857,48 @@ var xhsExtBackground = (() => {
               state.activeAction = void 0;
               state.queue = [];
               await saveState(state);
-              await store.finishRun(state.runId, state.summary);
+              await store2.finishRun(state.runId, state.summary);
               await reportRun(state, await getConfig(), "stopped");
+              await pushNotify(state, "stopped", "\u7528\u6237\u624B\u52A8\u505C\u6B62");
             }
             sendResponse({ ok: true });
             break;
           }
           case "LIST_DRAFTS":
-            sendResponse({ drafts: await store.listDrafts() });
+            sendResponse({ drafts: await store2.listDrafts() });
             break;
           case "MARK_DRAFT":
-            await store.setDraftStatus(msg.id, msg.status);
+            await store2.setDraftStatus(msg.id, msg.status);
             sendResponse({ ok: true });
             break;
           case "EXPORT_AUDIT":
-            sendResponse({ json: await store.exportJson() });
+            sendResponse({ json: await store2.exportJson() });
             break;
+          case "NOTIFY_TEST": {
+            const config = await getConfig();
+            if (!config.notify.webhookUrl) {
+              sendResponse({ ok: false, error: "\u8BF7\u5148\u586B\u5199 webhook \u5730\u5740" });
+              break;
+            }
+            const result = await notifyTask(config, {
+              runId: `test-${Date.now()}`,
+              taskLabel: "\u6D4B\u8BD5\u6D88\u606F",
+              status: "finished",
+              reason: "\u8FD9\u662F\u4E00\u6761\u6D4B\u8BD5\u63A8\u9001\uFF0C\u6536\u5230\u8BF4\u660E webhook \u914D\u7F6E\u6B63\u786E",
+              stats: { \u6D4B\u8BD5: "OK" },
+              accountLabel: config.reporting.accountLabel || void 0
+            });
+            sendResponse(result);
+            break;
+          }
           case "TICK":
             await step();
             sendResponse({ ok: true });
             break;
-          default:
-            sendResponse({ ok: false });
+          default: {
+            const handled = await handleLeadMessage(msg, sendResponse);
+            if (!handled) sendResponse({ ok: false });
+          }
         }
       } catch (err) {
         sendResponse({ ok: false, error: err.message });

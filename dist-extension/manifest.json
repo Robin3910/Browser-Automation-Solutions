@@ -17,7 +17,8 @@
     "https://api.openai.com/*",
     "http://43.134.65.106:3130/*",
     "http://127.0.0.1:3130/*",
-    "https://admin.example.com/*"
+    "https://admin.example.com/*",
+    "https://qyapi.weixin.qq.com/*"
   ],
   "background": {
     "service_worker": "background.js",

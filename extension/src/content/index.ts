@@ -17,6 +17,15 @@ import {
   closeNote,
   handleExecuteBatch,
 } from './dom';
+import {
+  collectCommenters,
+  scrollComments,
+  collectProfile,
+  openProfile,
+  followOnProfile,
+  likeProfilePost,
+  goBack,
+} from './lead-dom';
 import { imageUrlToDataUrl } from '../../../src/vision';
 
 chrome.runtime.onMessage.addListener((msg: ExtMessage, _sender, sendResponse) => {
@@ -56,7 +65,7 @@ chrome.runtime.onMessage.addListener((msg: ExtMessage, _sender, sendResponse) =>
           break;
         }
         case 'NAVIGATE_BACK':
-          sendResponse({ ok: closeNote() });
+          sendResponse({ ok: await closeNote() });
           break;
         case 'SELECT_FOLDER':
           sendResponse({ ok: selectFavoriteFolder(msg.folder) });
@@ -78,6 +87,30 @@ chrome.runtime.onMessage.addListener((msg: ExtMessage, _sender, sendResponse) =>
         }
         case 'PUBLISH_COMMENT':
           sendResponse(await publishComment(msg.draft));
+          break;
+        // ---- 线索挖掘 ----
+        case 'LEAD_COLLECT_COMMENTERS':
+          sendResponse({ commenters: collectCommenters() });
+          break;
+        case 'LEAD_SCROLL_COMMENTS':
+          await scrollComments(msg.pauseMs);
+          sendResponse({ ok: true });
+          break;
+        case 'LEAD_COLLECT_PROFILE':
+          sendResponse({ profile: collectProfile(msg.maxPosts) });
+          break;
+        case 'LEAD_OPEN_PROFILE':
+          sendResponse(openProfile(msg.href));
+          break;
+        case 'LEAD_FOLLOW':
+          sendResponse(await followOnProfile(msg.nickname));
+          break;
+        case 'LEAD_LIKE_POST':
+          sendResponse(await likeProfilePost(msg.index));
+          break;
+        case 'LEAD_GO_BACK':
+          goBack();
+          sendResponse({ ok: true });
           break;
         default:
           sendResponse({ ok: false, error: `未知消息: ${(msg as { type: string }).type}` });

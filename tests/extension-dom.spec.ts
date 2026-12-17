@@ -157,6 +157,27 @@ test.describe('扩展版 Content Script（DOM 逻辑）', () => {
     expect(await page.evaluate(() => window.xhsExtTest.detectState())).toBe('feed');
   });
 
+  test('关闭详情绝不 history.back：点击关闭被拦截时确定性回到信息流，而不是退到消息页', async ({ page }) => {
+    // 先访问「消息」页，把消息页压入浏览历史（模拟用户开始任务前停留在消息页）
+    await page.route('**/notification', (route) => route.fulfill({ path: path.join(__dirname, 'stubs', 'notification.html'), contentType: 'text/html' }));
+    await page.route('https://www.xiaohongshu.com/explore', (route) => route.fulfill({ path: path.join(__dirname, 'stubs', 'feed.html'), contentType: 'text/html' }));
+    await page.goto('https://www.xiaohongshu.com/notification');
+    await page.goto(stub('detail.html'));
+    await loadDom(page);
+
+    // 打开详情后，拦截关闭按钮的点击（模拟 XHS 关闭按钮未生效 / 结构变化）
+    await page.evaluate(() => window.xhsExtTest.openNote('测试帖子标题', '/explore/abc123'));
+    expect(await page.evaluate(() => window.xhsExtTest.detectState())).toBe('detail');
+    await page.evaluate(() => {
+      document.querySelector('.close')?.addEventListener('click', (e) => e.stopImmediatePropagation(), { capture: true });
+    });
+
+    // 关闭失败 → 兜底 location.replace 回到信息流；绝不应退到消息页
+    await page.evaluate(() => window.xhsExtTest.closeNote());
+    await page.waitForURL('**/explore', { timeout: 5000 });
+    expect(new URL(page.url()).pathname).not.toContain('/notification');
+  });
+
   test('新版详情结构：engage-bar 下点赞/收藏/关注/评论均可用', async ({ page }) => {
     await page.goto(stub('detail-new.html'));
     await loadDom(page);

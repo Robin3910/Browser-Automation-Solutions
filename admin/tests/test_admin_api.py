@@ -132,13 +132,16 @@ def test_resubmit_with_new_actions_replaces_detail(client, admin_headers):
     assert fav_row["already"] == 1
 
 
-def test_agent_token_bound_to_account(client):
+def test_shared_agent_token_can_report_any_account(client, admin_headers):
+    # 扩展端使用共享上报 token（不绑定账号），可上报任意账号的数据
     res = client.post(
         "/api/v1/reports",
         json=report(account="acc-02"),
         headers={"Authorization": f"Bearer {AGENT_TOKEN}"},
     )
-    assert res.status_code == 403
+    assert res.status_code == 200, res.text
+    runs = client.get("/api/v1/runs?account=acc-02", headers=admin_headers).json()
+    assert runs["total"] >= 1
 
 
 def test_report_validation(client):

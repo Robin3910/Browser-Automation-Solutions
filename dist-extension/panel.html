@@ -185,6 +185,23 @@
   </div>
 
   <div class="card">
+    <h2>线索挖掘 <span class="muted" style="font-weight:400;">评论区 → 主页 → 目标客户</span></h2>
+    <div class="row">
+      <button id="leadRun" class="primary">启动线索任务</button>
+      <button id="leadPause" disabled>暂停</button>
+      <button id="leadResume" disabled>恢复</button>
+      <button id="leadStop" disabled>停止</button>
+    </div>
+    <div id="leadReason" class="reason"></div>
+    <div id="leadHint" class="muted" style="margin-top:6px;"></div>
+    <div class="stat" id="leadStats" style="margin-top:8px;"></div>
+    <details style="margin-top:8px;">
+      <summary>本次线索明细 <span id="leadCount" class="muted"></span></summary>
+      <div id="leadList" style="margin-top:6px;"><div class="muted">暂无线索</div></div>
+    </details>
+  </div>
+
+  <div class="card">
     <details id="draftsCard">
       <summary>评论草稿 <span id="draftsCount" class="muted"></span>（自动评论开启后也会发布）</summary>
       <div id="drafts" style="margin-top:8px;"><div class="muted">暂无草稿</div></div>
@@ -295,13 +312,11 @@
       <section class="section">
         <h3 class="section-title"><span class="dot"></span>数据上报</h3>
         <div class="field">
-          <label class="field-label" for="reportEndpoint">管理后台地址</label>
-          <input id="reportEndpoint" placeholder="http://43.134.65.106:3130" />
-          <p class="hint">任务结束后把本次数据上报到这里；留空则不上报。</p>
-        </div>
-        <div class="field">
-          <label class="field-label" for="reportToken">上报 token</label>
-          <input id="reportToken" type="password" placeholder="与账号绑定的上报 token" />
+          <label class="field-label" for="reportAccountSelect">选择账号</label>
+          <select id="reportAccountSelect">
+            <option value="">加载中…</option>
+          </select>
+          <p class="hint">选择当前登录的账号即可；各账号数据在后台分开统计。上报地址与 token 已内置，无需配置。</p>
         </div>
         <div class="field-grid">
           <div class="field">
@@ -310,8 +325,96 @@
           </div>
           <div class="field">
             <label class="field-label" for="reportAccountLabel">账号名称</label>
-            <input id="reportAccountLabel" placeholder="账号A" />
+            <input id="reportAccountLabel" placeholder="GTC1号" />
           </div>
+        </div>
+        <input id="reportEndpoint" type="hidden" />
+        <input id="reportToken" type="hidden" />
+      </section>
+
+      <section class="section">
+        <h3 class="section-title"><span class="dot"></span>企业微信推送</h3>
+        <div class="field">
+          <label class="field-label" for="notifyWebhook">机器人 Webhook 地址</label>
+          <input id="notifyWebhook" placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=..." />
+          <p class="hint">任务完成、卡住暂停时推送到企业微信群；留空则不推送。</p>
+        </div>
+        <label class="switch-row" for="notifyFinished">
+          <span class="switch-text"><strong>任务完成时推送</strong></span>
+          <input id="notifyFinished" class="switch" type="checkbox" />
+        </label>
+        <label class="switch-row" for="notifyPaused">
+          <span class="switch-text"><strong>任务卡住/暂停时推送</strong></span>
+          <input id="notifyPaused" class="switch" type="checkbox" />
+        </label>
+        <div class="row" style="margin-top:8px;">
+          <button id="notifyTest">发送测试消息</button>
+          <span id="notifyHint" class="muted"></span>
+        </div>
+      </section>
+
+      <section class="section">
+        <h3 class="section-title"><span class="dot"></span>线索挖掘</h3>
+        <label class="switch-row" for="leadEnabled">
+          <span class="switch-text"><strong>启用线索挖掘</strong>
+            <p class="hint">从帖子评论区进入评论者主页，识别交易类目标客户。</p>
+          </span>
+          <input id="leadEnabled" class="switch" type="checkbox" />
+        </label>
+        <div class="field-grid">
+          <div class="field">
+            <label class="field-label" for="leadMaxTargets">目标客户上限</label>
+            <input id="leadMaxTargets" type="number" min="1" step="1" />
+            <p class="hint">命中多少个目标后结束。</p>
+          </div>
+          <div class="field">
+            <label class="field-label" for="leadMaxComments">评论扫描上限</label>
+            <input id="leadMaxComments" type="number" min="1" step="1" />
+            <p class="hint">与目标上限任一达到即结束。</p>
+          </div>
+        </div>
+        <div class="field-grid">
+          <div class="field">
+            <label class="field-label" for="leadTargetScore">目标分数线</label>
+            <input id="leadTargetScore" type="number" min="0" max="100" step="1" />
+          </div>
+          <div class="field">
+            <label class="field-label" for="leadMaybeScore">观察档下限</label>
+            <input id="leadMaybeScore" type="number" min="0" max="100" step="1" />
+            <p class="hint">只入库，不互动。</p>
+          </div>
+        </div>
+        <div class="field-grid">
+          <div class="field">
+            <label class="field-label" for="leadLikeCount">每个目标点赞篇数</label>
+            <input id="leadLikeCount" type="number" min="0" max="10" step="1" />
+          </div>
+          <div class="field">
+            <label class="field-label" for="leadProfilePosts">分析帖子篇数</label>
+            <input id="leadProfilePosts" type="number" min="1" max="30" step="1" />
+          </div>
+        </div>
+        <label class="switch-row" for="leadFollow">
+          <span class="switch-text">目标客户自动关注</span>
+          <input id="leadFollow" class="switch" type="checkbox" />
+        </label>
+        <label class="switch-row" for="leadLike">
+          <span class="switch-text">目标客户自动点赞主页帖子</span>
+          <input id="leadLike" class="switch" type="checkbox" />
+        </label>
+        <label class="switch-row" for="leadSaveRejected">
+          <span class="switch-text">保存淘汰线索</span>
+          <input id="leadSaveRejected" class="switch" type="checkbox" />
+        </label>
+        <div class="field">
+          <label class="field-label" for="leadExclude">线索排除词（逗号分隔）</label>
+          <textarea id="leadExclude"></textarea>
+          <p class="hint">简介或内容命中即淘汰（IB/返佣/招商等）。</p>
+        </div>
+        <div class="field">
+          <label class="field-label" for="leadMinAge">最低年龄</label>
+          <input id="leadMinAge" type="number" min="0" max="100" step="1" />
+          <p class="hint">只有明确的未成年证据才淘汰。</p>
         </div>
       </section>
 

@@ -148,6 +148,12 @@ function locateCard(title: string, authorName: string): Element | null {
 }
 
 /**
+ * 打开详情前记录的信息流地址。
+ * 关闭详情时若无法回到信息流，用它做确定性兜底，而不是依赖 history.back()。
+ */
+let feedLocation: { href: string; title: string } | null = null;
+
+/**
  * 打开帖子详情弹窗（模拟用户点击信息流卡片的 cover 链接）。
  * 关键：绝不能 location.href 整页跳转——XHS 信息流是 SPA，整页跳转会丢失滚动位置、
  * 可能被风控拦截，且不是用户看到的弹窗结构。
@@ -155,6 +161,10 @@ function locateCard(title: string, authorName: string): Element | null {
 export async function openNote(title: string, href: string | null): Promise<{ ok: boolean; reason?: string; opened?: boolean }> {
   if (firstVisible(document, ['.interact-container .buttons.engage-bar-style'])) {
     return { ok: true, opened: false }; // 已打开，无需重复触发
+  }
+  // 记录信息流地址（关闭详情时兜底返回，绝不 history.back 退到消息页等历史页面）
+  if (location.pathname.startsWith('/explore') || location.pathname === '/') {
+    feedLocation = { href: location.href, title };
   }
 
   // 优先按 href 中的 note-id 定位（最可靠），其次按标题，最后按 href 匹配链接
@@ -199,19 +209,39 @@ function extractNoteId(href: string): string | null {
   return m?.[1] ?? null;
 }
 
-/** 关闭详情弹窗，返回信息流；找不到弹窗关闭按钮时回退到 history.back */
-export function closeNote(): boolean {
+/**
+ * 关闭详情弹窗并返回信息流。
+ *
+ * 绝不使用 history.back()：反复执行任务时它会一层层剥离浏览历史，
+ * 最终退到「消息」页等与任务无关的页面（这正是互动任务跑着跑着跑到消息页的原因）。
+ * 策略：点关闭按钮 → 轮询确认已回到信息流；未确认时用记录的地址 location.replace 兜底。
+ */
+export async function closeNote(): Promise<boolean> {
+  const current = detectState();
+  if (current === 'feed') return true;
+  if (current !== 'detail' && current !== 'author_page') {
+    // 不在详情/信息流（例如被导航到了消息页、通知页）：不做任何点击，直接确定性回到信息流
+    location.replace(feedLocation?.href ?? 'https://www.xiaohongshu.com/explore');
+    return false;
+  }
+
   const closeBtn = firstVisible(document, SEL.detailCloseButton);
-  if (closeBtn) {
+  if (current === 'detail' && closeBtn) {
     closeBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window, button: 0 }));
-    return true;
+  } else {
+    // 兜底 1：按 ESC（XHS 弹窗通常监听 Escape）
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
   }
-  // 兜底 1：按 ESC（XHS 弹窗通常监听 Escape）
-  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
-  // 兜底 2：整页详情页时回退历史（异步执行，不阻塞消息响应）
-  if (/^\/(explore|discovery\/item)\/[0-9a-zA-Z]+/.test(location.pathname)) {
-    setTimeout(() => history.back(), 150);
+
+  // 轮询确认弹窗真正关闭（XHS 关闭有动画，URL 也可能仍停留在 /explore/<id>）
+  const start = Date.now();
+  while (Date.now() - start < 3000) {
+    if (detectState() === 'feed') return true;
+    await new Promise((r) => setTimeout(r, 150));
   }
+
+  // 兜底 2：确定性回到信息流（replace 不新增历史记录，也不会退到消息页）
+  location.replace(feedLocation?.href ?? 'https://www.xiaohongshu.com/explore');
   return false;
 }
 

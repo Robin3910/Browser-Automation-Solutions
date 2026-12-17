@@ -20,6 +20,44 @@ const ActionSwitchSchema = z.object({
   cooldownMs: z.number().int().min(0),
 });
 
+/**
+ * 线索挖掘（独立任务线）：从帖子评论区进入评论者主页，判定是否为目标客户。
+ * 与信息流互动任务分开配置、分开统计。
+ */
+const LeadMiningSchema = z
+  .object({
+    enabled: z.boolean().default(true),
+    /** 命中多少个目标客户后结束（与评论扫描上限任一达到即结束） */
+    maxTargetsPerRun: z.number().int().min(1).max(500).default(10),
+    /** 最多扫描多少条评论 */
+    maxCommentsScan: z.number().int().min(1).max(5000).default(200),
+    /** 最多打开多少个主页（保护上限） */
+    maxProfilesPerRun: z.number().int().min(1).max(2000).default(100),
+    /** 每个主页分析几篇帖子 */
+    profilePostsToAnalyze: z.number().int().min(1).max(30).default(6),
+    /** 目标客户分数线（0-100） */
+    targetScore: z.number().int().min(0).max(100).default(70),
+    /** 观察档下限（低于此分淘汰） */
+    maybeScore: z.number().int().min(0).max(100).default(40),
+    /** 最低年龄：只有明确低于该年龄的证据才淘汰 */
+    minAge: z.number().int().min(0).max(100).default(20),
+    /** 是否保存淘汰线索（默认只存目标/观察） */
+    saveRejected: z.boolean().default(false),
+    /** 命中即淘汰的关键词（IB/经纪/返佣等） */
+    excludeKeywords: z
+      .array(z.string())
+      .default(['IB', '返佣', '招商', '开户', '入金', '代理', '经纪人', '平台商']),
+    /** 每个目标点赞几篇帖子 */
+    likePostsPerTarget: z.number().int().min(0).max(10).default(2),
+    /** 判定为目标后是否自动关注 */
+    followTargets: z.boolean().default(true),
+    /** 判定为目标后是否自动点赞其帖子 */
+    likeTargets: z.boolean().default(true),
+    /** 滚动评论区时的停顿 */
+    commentScrollPauseMs: z.number().int().min(300).default(1500),
+  })
+  .default({});
+
 export const ConfigSchema = z.object({
   browser: z
     .object({
@@ -121,9 +159,10 @@ export const ConfigSchema = z.object({
       keepRuns: z.number().int().min(1).default(3),
     })
     .default({}),
+  leadMining: LeadMiningSchema,
   reporting: z
     .object({
-      /** 管理后台地址；留空则不上报 */
+      /** 管理后台地址；留空则不上报（扩展端会在 storage 里填入写死的默认值） */
       endpoint: z.string().default(''),
       /** 上报 token（建议用环境变量传入） */
       token: z.string().default(''),
@@ -134,6 +173,18 @@ export const ConfigSchema = z.object({
       timeoutMs: z.number().int().min(500).default(10_000),
       /** outbox 文件（相对 dataDir） */
       outboxFile: z.string().default('report-outbox.json'),
+    })
+    .default({}),
+  /** 企业微信机器人推送：任务完成 / 卡住暂停时通知 */
+  notify: z
+    .object({
+      enabled: z.boolean().default(true),
+      /** 企业微信机器人 webhook 地址；留空则不推送 */
+      webhookUrl: z.string().default(''),
+      /** 任务正常结束时推送 */
+      onFinished: z.boolean().default(true),
+      /** 任务暂停/异常卡住时推送 */
+      onPaused: z.boolean().default(true),
     })
     .default({}),
 });
@@ -188,6 +239,22 @@ export function configTemplate(): string {
       },
       server: { port: 3123 },
       dirs: { dataDir: 'data', artifactsDir: 'artifacts', keepRuns: 3 },
+      leadMining: {
+        enabled: true,
+        maxTargetsPerRun: 10,
+        maxCommentsScan: 200,
+        maxProfilesPerRun: 100,
+        profilePostsToAnalyze: 6,
+        targetScore: 70,
+        maybeScore: 40,
+        minAge: 20,
+        saveRejected: false,
+        excludeKeywords: ['IB', '返佣', '招商', '开户', '入金', '代理', '经纪人', '平台商'],
+        likePostsPerTarget: 2,
+        followTargets: true,
+        likeTargets: true,
+        commentScrollPauseMs: 1500,
+      },
       reporting: {
         endpoint: '',
         token: '',
@@ -197,6 +264,12 @@ export function configTemplate(): string {
         deviceName: '',
         timeoutMs: 10000,
         outboxFile: 'report-outbox.json',
+      },
+      notify: {
+        enabled: true,
+        webhookUrl: '',
+        onFinished: true,
+        onPaused: true,
       },
     },
     null,

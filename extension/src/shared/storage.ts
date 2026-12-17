@@ -4,6 +4,12 @@
  */
 import { ConfigSchema, configTemplate, type AppConfig } from '../../../src/config-schema';
 import type { RunState, AppEvent, FeedCard, ActionType } from '../../../src/types';
+import {
+  DEFAULT_ACCOUNT_ID,
+  DEFAULT_ACCOUNT_LABEL,
+  REPORT_AGENT_TOKEN,
+  REPORT_ENDPOINT,
+} from './reporting-defaults';
 
 const CONFIG_KEY = 'config';
 const STATE_KEY = 'runtimeState';
@@ -11,6 +17,10 @@ const STATE_KEY = 'runtimeState';
 export const EXT_DEFAULT_TOPICS = ['大黄', 'EA', '黄金', '外汇','MT5','MT4','沃什','鹰派','鸽派','美联储','FOMC','议息会议加息降息','外汇IB'];
 
 const OLD_DEFAULT_TOPICS = ['AI 工具', '效率工具', '读书笔记'];
+
+/** 企业微信机器人推送地址（可在侧边栏设置里修改或清空） */
+export const EXT_DEFAULT_WECOM_WEBHOOK =
+  'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=2dd34687-7c3d-4fa9-a7aa-99043df32328';
 
 export async function getConfig(): Promise<AppConfig> {
   const result = await chrome.storage.local.get(CONFIG_KEY);
@@ -24,11 +34,32 @@ export async function getConfig(): Promise<AppConfig> {
     defaults.ai.model = 'deepseek-v4-flash';
     defaults.ai.apiKeyEnv = 'DEEPSEEK_API_KEY';
     defaults.ai.extraBody = { thinking: { type: 'disabled' } };
+    // 默认填入企业微信推送地址，任务完成/暂停时直接可用
+    defaults.notify.webhookUrl = EXT_DEFAULT_WECOM_WEBHOOK;
+    // 上报地址与 token 写死，用户只需选择账号
+    defaults.reporting.endpoint = REPORT_ENDPOINT;
+    defaults.reporting.token = REPORT_AGENT_TOKEN;
+    defaults.reporting.accountId = DEFAULT_ACCOUNT_ID;
+    defaults.reporting.accountLabel = DEFAULT_ACCOUNT_LABEL;
     await chrome.storage.local.set({ [CONFIG_KEY]: defaults });
     return defaults;
   }
   const config = ConfigSchema.parse(result[CONFIG_KEY]);
   let migrated = false;
+  // 迁移：上报地址 / token 为空时补齐写死的默认值（账号字段保留用户选择）
+  if (!config.reporting.endpoint) {
+    config.reporting.endpoint = REPORT_ENDPOINT;
+    migrated = true;
+  }
+  if (!config.reporting.token) {
+    config.reporting.token = REPORT_AGENT_TOKEN;
+    migrated = true;
+  }
+  // 迁移：老配置没有推送地址时补上默认 webhook（用户清空过则保持为空）
+  if (config.notify.webhookUrl === '' && result[CONFIG_KEY]?.notify?.webhookUrl === undefined) {
+    config.notify.webhookUrl = EXT_DEFAULT_WECOM_WEBHOOK;
+    migrated = true;
+  }
   // 迁移：最大化曝光取向，清空所有内容过滤、降低置信度门槛（尊重用户自定义值）
   const curRisk = JSON.stringify(config.task.blockingRiskFlags);
   if (curRisk === JSON.stringify(['suspected_ad', 'sensitive', 'insufficient_info', 'duplicate']) ||

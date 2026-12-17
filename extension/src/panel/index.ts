@@ -98,6 +98,22 @@ async function refresh(): Promise<void> {
   await refreshDrafts();
 }
 
+/** 加载后台已有账号，填充下拉框；当前账号自动选中 */
+async function refreshAccounts(config?: AppConfig): Promise<void> {
+  const cfg = config ?? await send<AppConfig>({ type: 'GET_CONFIG' });
+  const select = input('reportAccountSelect') as HTMLSelectElement;
+  const result = await send<{ ok: boolean; accounts: Array<{ id: string; label: string }> }>({ type: 'LIST_ACCOUNTS' });
+  const accounts = result.accounts ?? [];
+  // 当前账号不在列表中也保留一项，避免下拉框把已保存的值吞掉
+  if (cfg.reporting.accountId && !accounts.some((a) => a.id === cfg.reporting.accountId)) {
+    accounts.unshift({ id: cfg.reporting.accountId, label: cfg.reporting.accountLabel || cfg.reporting.accountId });
+  }
+  select.innerHTML = accounts.length
+    ? accounts.map((a) => `<option value="${escapeHtml(a.id)}">${escapeHtml(a.label)}（${escapeHtml(a.id)}）</option>`).join('')
+    : '<option value="">后台暂无账号</option>';
+  select.value = cfg.reporting.accountId;
+}
+
 async function loadConfig(): Promise<void> {
   const config = await send<AppConfig>({ type: 'GET_CONFIG' });
   input('stage').value = String(config.task.stage);
@@ -117,6 +133,10 @@ async function loadConfig(): Promise<void> {
   input('reportToken').value = config.reporting.token;
   input('reportAccountId').value = config.reporting.accountId;
   input('reportAccountLabel').value = config.reporting.accountLabel;
+  await refreshAccounts(config);
+  input('notifyWebhook').value = config.notify.webhookUrl;
+  (input('notifyFinished') as HTMLInputElement).checked = config.notify.onFinished;
+  (input('notifyPaused') as HTMLInputElement).checked = config.notify.onPaused;
   (input('draftMaxLength') as HTMLInputElement).value = String(config.ai.draftMaxLength);
   // 每日上限与相关性阈值
   (input('likeLimit') as HTMLInputElement).value = String(config.actions.like.dailyLimit);
@@ -127,6 +147,19 @@ async function loadConfig(): Promise<void> {
   (input('thresholdFavorite') as HTMLInputElement).value = String(config.thresholds.favorite);
   (input('thresholdFollow') as HTMLInputElement).value = String(config.thresholds.follow);
   (input('thresholdDraftComment') as HTMLInputElement).value = String(config.thresholds.draftComment);
+  // 线索挖掘
+  (input('leadEnabled') as HTMLInputElement).checked = config.leadMining.enabled;
+  (input('leadMaxTargets') as HTMLInputElement).value = String(config.leadMining.maxTargetsPerRun);
+  (input('leadMaxComments') as HTMLInputElement).value = String(config.leadMining.maxCommentsScan);
+  (input('leadTargetScore') as HTMLInputElement).value = String(config.leadMining.targetScore);
+  (input('leadMaybeScore') as HTMLInputElement).value = String(config.leadMining.maybeScore);
+  (input('leadLikeCount') as HTMLInputElement).value = String(config.leadMining.likePostsPerTarget);
+  (input('leadProfilePosts') as HTMLInputElement).value = String(config.leadMining.profilePostsToAnalyze);
+  (input('leadFollow') as HTMLInputElement).checked = config.leadMining.followTargets;
+  (input('leadLike') as HTMLInputElement).checked = config.leadMining.likeTargets;
+  (input('leadSaveRejected') as HTMLInputElement).checked = config.leadMining.saveRejected;
+  input('leadExclude').value = config.leadMining.excludeKeywords.join('，');
+  (input('leadMinAge') as HTMLInputElement).value = String(config.leadMining.minAge);
   configLoaded = true;
 }
 
@@ -169,9 +202,12 @@ $('resume').onclick = async () => { await send({ type: 'RESUME_RUN' }); await re
 $('stop').onclick = async () => { await send({ type: 'STOP_RUN' }); await refresh(); };
 
 const CONFIG_INPUT_IDS = ['stage', 'maxCards', 'actionPauseMs', 'skipOnFailure', 'topics', 'exclude', 'apiKey', 'model', 'enableLike', 'enableFavorite', 'enableFollow', 'autoComment', 'enableVision', 'draftMaxLength',
-  'reportEndpoint', 'reportToken', 'reportAccountId', 'reportAccountLabel',
+  'reportEndpoint', 'reportToken', 'reportAccountId', 'reportAccountLabel', 'reportAccountSelect',
+  'notifyWebhook', 'notifyFinished', 'notifyPaused',
   'likeLimit', 'favoriteLimit', 'followLimit', 'commentLimit',
-  'thresholdLike', 'thresholdFavorite', 'thresholdFollow', 'thresholdDraftComment'];
+  'thresholdLike', 'thresholdFavorite', 'thresholdFollow', 'thresholdDraftComment',
+  'leadEnabled', 'leadMaxTargets', 'leadMaxComments', 'leadTargetScore', 'leadMaybeScore', 'leadLikeCount',
+  'leadProfilePosts', 'leadFollow', 'leadLike', 'leadSaveRejected', 'leadExclude', 'leadMinAge'];
 
 let saving = false;
 let pendingSave = false;
@@ -196,10 +232,21 @@ async function saveConfig(): Promise<void> {
       },
       ai: { model: input('model').value.trim() || 'deepseek-v4-flash', apiKey: input('apiKey').value.trim(), autoComment: (input('autoComment') as HTMLInputElement).checked, enableVision: (input('enableVision') as HTMLInputElement).checked, draftMaxLength: clampLength(input('draftMaxLength').value, 20) },
       reporting: {
+        // 地址与 token 已内置（隐藏字段随配置保存），用户只需选择账号
         endpoint: input('reportEndpoint').value.trim(),
         token: input('reportToken').value.trim(),
-        accountId: input('reportAccountId').value.trim() || 'acc-01',
-        accountLabel: input('reportAccountLabel').value.trim(),
+        accountId: ((input('reportAccountSelect') as HTMLSelectElement).value || input('reportAccountId').value.trim() || 'acc-01'),
+        accountLabel: (() => {
+          const select = input('reportAccountSelect') as HTMLSelectElement;
+          const opt = select.selectedOptions[0];
+          // 下拉项文案为「名称（id）」，取名称部分；没有选项时用输入框
+          return opt && opt.value ? opt.textContent?.replace(/（[^（）]*）\s*$/, '').trim() || '' : input('reportAccountLabel').value.trim();
+        })(),
+      },
+      notify: {
+        webhookUrl: input('notifyWebhook').value.trim(),
+        onFinished: (input('notifyFinished') as HTMLInputElement).checked,
+        onPaused: (input('notifyPaused') as HTMLInputElement).checked,
       },
       thresholds: {
         like: clamp01(input('thresholdLike').value, 0.5),
@@ -212,6 +259,20 @@ async function saveConfig(): Promise<void> {
         favorite: { enabled: (input('enableFavorite') as HTMLInputElement).checked, dailyLimit: clampLimit(input('favoriteLimit').value, 15) },
         follow: { enabled: (input('enableFollow') as HTMLInputElement).checked, dailyLimit: clampLimit(input('followLimit').value, 10) },
         comment: { dailyLimit: clampLimit(input('commentLimit').value, 10) },
+      },
+      leadMining: {
+        enabled: (input('leadEnabled') as HTMLInputElement).checked,
+        maxTargetsPerRun: clampLimit(input('leadMaxTargets').value, 10) || 10,
+        maxCommentsScan: clampLimit(input('leadMaxComments').value, 200) || 200,
+        targetScore: Math.min(100, clampLimit(input('leadTargetScore').value, 70)),
+        maybeScore: Math.min(100, clampLimit(input('leadMaybeScore').value, 40)),
+        likePostsPerTarget: Math.min(10, clampLimit(input('leadLikeCount').value, 2)),
+        profilePostsToAnalyze: clampLimit(input('leadProfilePosts').value, 6) || 6,
+        followTargets: (input('leadFollow') as HTMLInputElement).checked,
+        likeTargets: (input('leadLike') as HTMLInputElement).checked,
+        saveRejected: (input('leadSaveRejected') as HTMLInputElement).checked,
+        minAge: clampLimit(input('leadMinAge').value, 20),
+        excludeKeywords: input('leadExclude').value.split(/[,，]/).map((s) => s.trim()).filter(Boolean),
       },
     };
     const result = await send<{ ok: boolean; config?: AppConfig }>({ type: 'SET_CONFIG', config: patch });
@@ -242,6 +303,10 @@ async function saveConfig(): Promise<void> {
         input('reportToken').value = result.config.reporting.token;
         input('reportAccountId').value = result.config.reporting.accountId;
         input('reportAccountLabel').value = result.config.reporting.accountLabel;
+        (input('reportAccountSelect') as HTMLSelectElement).value = result.config.reporting.accountId;
+        input('notifyWebhook').value = result.config.notify.webhookUrl;
+        (input('notifyFinished') as HTMLInputElement).checked = result.config.notify.onFinished;
+        (input('notifyPaused') as HTMLInputElement).checked = result.config.notify.onPaused;
       }
     } else {
       $('saveHint').className = 'muted err';
@@ -262,6 +327,69 @@ async function saveConfig(): Promise<void> {
 for (const id of CONFIG_INPUT_IDS) {
   $(id).addEventListener('change', () => { void saveConfig(); });
 }
+
+async function refreshLead(): Promise<void> {
+  const status = await send<{ state: string; reason?: string; summary: Record<string, number>; events?: AppEvent[]; tabActive: boolean }>({ type: 'LEAD_GET_STATUS' });
+  const running = status.state === 'running' || status.state === 'paused';
+  ($('leadRun') as HTMLButtonElement).disabled = running;
+  ($('leadPause') as HTMLButtonElement).disabled = status.state !== 'running';
+  ($('leadResume') as HTMLButtonElement).disabled = status.state !== 'paused';
+  ($('leadStop') as HTMLButtonElement).disabled = !running;
+  const reason = $('leadReason');
+  if (status.state === 'paused' && status.reason) {
+    reason.style.display = 'block';
+    reason.textContent = `暂停原因：${status.reason}`;
+  } else reason.style.display = 'none';
+  $('leadHint').textContent = status.tabActive ? '✓ 检测到小红书标签页，请保持可见' : '⚠ 未检测到小红书标签页';
+  const s = status.summary;
+  $('leadStats').innerHTML = [
+    ['评论', s.commentsScanned], ['主页', s.profilesOpened], ['目标', s.targets], ['观察', s.maybe],
+    ['淘汰', s.rejected], ['关注', s.followed], ['点赞', s.liked],
+  ].map(([k, v]) => `<div>${k}<b>${v ?? 0}</b></div>`).join('');
+
+  const { leads } = await send<{ leads: Array<Record<string, unknown>> }>({ type: 'LEAD_LIST' });
+  $('leadCount').textContent = leads.length ? `· ${leads.length} 条` : '';
+  $('leadList').innerHTML = leads.length
+    ? leads.slice(0, 50).map((l) => {
+        const decision = String(l.decision ?? '');
+        const label = decision === 'target' ? '目标' : decision === 'maybe' ? '观察' : '淘汰';
+        const followed = l.followed ? ' · 已关注' : '';
+        const liked = Number(l.likedCount ?? 0) > 0 ? ` · 赞${l.likedCount}` : '';
+        return `<div class="draft"><div class="muted">${escapeHtml(label)} · ${escapeHtml(String(l.nickname ?? ''))} · ${l.score ?? 0} 分${followed}${liked}</div>
+          <div class="text">${escapeHtml((Array.isArray(l.reasons) ? l.reasons : []).join('；').slice(0, 120))}</div></div>`;
+      }).join('')
+    : '<div class="muted">暂无线索</div>';
+}
+
+$('leadRun').onclick = async () => {
+  const result = await send<{ ok: boolean; reason?: string }>({ type: 'LEAD_START' });
+  if (!result.ok && result.reason) {
+    $('leadReason').style.display = 'block';
+    $('leadReason').textContent = `无法启动：${result.reason}`;
+    return;
+  }
+  await refreshLead();
+};
+$('leadPause').onclick = async () => { await send({ type: 'LEAD_PAUSE' }); await refreshLead(); };
+$('leadResume').onclick = async () => { await send({ type: 'LEAD_RESUME' }); await refreshLead(); };
+$('leadStop').onclick = async () => { await send({ type: 'LEAD_STOP' }); await refreshLead(); };
+
+$('notifyTest').onclick = async () => {
+  const hint = $('notifyHint');
+  hint.className = 'muted';
+  hint.textContent = '发送中…';
+  const result = await send<{ ok: boolean; error?: string; skipped?: string }>({ type: 'NOTIFY_TEST' });
+  if (result.ok) {
+    hint.className = 'muted ok';
+    hint.textContent = '✓ 已发送，请查看企业微信群';
+  } else {
+    hint.className = 'muted err';
+    hint.textContent = `✗ ${result.skipped ?? result.error ?? '发送失败'}`;
+  }
+};
+
+void refreshLead();
+setInterval(() => { void refreshLead(); }, 3000);
 
 $('exportAudit').onclick = async () => {
   const { json } = await send<{ json: string }>({ type: 'EXPORT_AUDIT' });

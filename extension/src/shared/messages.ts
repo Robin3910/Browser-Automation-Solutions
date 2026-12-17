@@ -18,6 +18,7 @@ export type ExtMessage =
   | { type: 'NAVIGATE_BACK' }
   | { type: 'GET_STATUS' }
   | { type: 'GET_CONFIG' }
+  | { type: 'LIST_ACCOUNTS' }
   | { type: 'SET_CONFIG'; config: unknown }
   | { type: 'START_RUN' }
   | { type: 'PAUSE_RUN' }
@@ -26,7 +27,24 @@ export type ExtMessage =
   | { type: 'TICK' }
   | { type: 'LIST_DRAFTS' }
   | { type: 'MARK_DRAFT'; id: number; status: 'used' | 'discarded' }
-  | { type: 'EXPORT_AUDIT' };
+  | { type: 'EXPORT_AUDIT' }
+  | { type: 'NOTIFY_TEST' }
+  // ---- 线索挖掘（独立任务线） ----
+  | { type: 'LEAD_COLLECT_COMMENTERS' }
+  | { type: 'LEAD_SCROLL_COMMENTS'; pauseMs: number }
+  | { type: 'LEAD_COLLECT_PROFILE'; maxPosts: number }
+  | { type: 'LEAD_OPEN_PROFILE'; href: string }
+  | { type: 'LEAD_FOLLOW'; nickname: string }
+  | { type: 'LEAD_LIKE_POST'; index: number }
+  | { type: 'LEAD_GO_BACK' }
+  | { type: 'LEAD_GET_STATUS' }
+  | { type: 'LEAD_START' }
+  | { type: 'LEAD_PAUSE' }
+  | { type: 'LEAD_RESUME' }
+  | { type: 'LEAD_STOP' }
+  | { type: 'LEAD_TICK' }
+  | { type: 'LEAD_LIST' }
+  | { type: 'LEAD_EXPORT' };
 
 export interface CollectCardsResponse {
   cards: FeedCard[];

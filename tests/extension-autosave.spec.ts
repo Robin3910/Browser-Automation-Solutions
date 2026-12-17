@@ -34,6 +34,7 @@ function fullConfig(maxCards = 100) {
       endpoint: '', token: '', tokenEnv: 'ADMIN_REPORT_TOKEN', accountId: 'acc-01',
       accountLabel: '', deviceName: '', timeoutMs: 10000, outboxFile: 'report-outbox.json',
     },
+    notify: { enabled: true, webhookUrl: '', onFinished: true, onPaused: true },
   };
 }
 
