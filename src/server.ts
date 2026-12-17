@@ -6,6 +6,7 @@ import type { AppEvent, RunState } from './types';
 import { Orchestrator } from './orchestrator';
 import { RuntimeController } from './runtime';
 import { RunLogger } from './utils';
+import { createReporter } from './reporter';
 import path from 'node:path';
 
 type StateEvent = { type: 'state'; state: RunState; reason?: string };
@@ -31,6 +32,7 @@ export function startServer(config: AppConfig, store: AuditStore): Promise<http.
   let logger: RunLogger | null = null;
   let running = false;
   let lastSummary: unknown = null;
+  const reporter = createReporter(config);
 
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url ?? '/', 'http://localhost');
@@ -68,7 +70,16 @@ export function startServer(config: AppConfig, store: AuditStore): Promise<http.
         running = true;
         logger?.close();
         logger = new RunLogger(path.resolve(config.dirs.artifactsDir, 'logs'), keepEvents);
-        const orchestrator = new Orchestrator({ config, store, runtime, logger });
+        // 上次失败的运行先补报，再启动新任务
+        void reporter?.flush().catch(() => undefined);
+        const orchestrator = new Orchestrator({
+          config,
+          store,
+          runtime,
+          logger,
+          reporter,
+          account: { accountId: config.reporting.accountId, label: config.reporting.accountLabel || null },
+        });
         orchestrator
           .run()
           .then((summary) => {

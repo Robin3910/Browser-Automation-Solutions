@@ -14,6 +14,12 @@ import { collectCards, scrollOneScreen } from './browser/feed';
 import { detectPageState } from './browser/state';
 import { ActionExecutor } from './browser/actions';
 import { SEL } from './browser/selectors';
+import { buildReport } from './reporter/build';
+import type { Reporter } from './reporter/reporter';
+import type { ReportRunStatus } from './reporter/schema';
+
+/** 只依赖 submit 接口，便于注入假实现。 */
+export type RunReporter = Pick<Reporter, 'submit'>;
 
 export interface OrchestratorDeps {
   config: AppConfig;
@@ -28,6 +34,10 @@ export interface OrchestratorDeps {
   feedUrl?: string;
   /** 覆盖动作间隔/滚动间隔（测试让流程更快） */
   timingOverride?: { actionPauseMs?: number; scrollPauseMs?: number };
+  /** 任务结束后向管理后台上报数据（可选） */
+  reporter?: RunReporter | null;
+  /** 上报时使用的账号标识 */
+  account?: { accountId: string; label?: string | null };
 }
 
 /**
@@ -446,6 +456,31 @@ export class Orchestrator {
       'run',
       `任务结束（${outcome}）：扫描 ${finished.cardsScanned}，去重跳过 ${finished.cardsSkippedDuplicate}，排除 ${finished.cardsSkippedExcluded}，判定 ${finished.decisionsMade}，动作确认 ${finished.actionsConfirmed}，未知 ${finished.actionsUnknown}，失败 ${finished.actionsFailed}，草稿 ${finished.draftsCreated}`,
     );
+    void this.report(finished, outcome);
     return finished;
+  }
+
+  /** 上报到管理后台：失败只记日志，绝不影响任务结果。 */
+  private async report(summary: RunSummary, outcome: string): Promise<void> {
+    const reporter = this.deps.reporter;
+    if (!reporter) return;
+    const { config, store, logger } = this.deps;
+    const status: ReportRunStatus =
+      outcome === 'finished' ? 'finished' : outcome === 'error' ? 'error' : outcome === 'aborted' ? 'aborted' : 'stopped';
+    try {
+      const report = buildReport({
+        store,
+        summary,
+        status,
+        accountId: this.deps.account?.accountId ?? 'acc-01',
+        accountLabel: this.deps.account?.label,
+        config: config as unknown as Record<string, unknown>,
+      });
+      const result = await reporter.submit(report);
+      if (result.ok) logger.info('report', `运行数据已上报管理后台（${report.actions.length} 条明细）`);
+      else logger.warn('report', `上报失败，已存入本地 outbox 待补报：${result.error}`);
+    } catch (err) {
+      logger.warn('report', `上报过程出错（不影响任务结果）：${(err as Error).message}`);
+    }
   }
 }

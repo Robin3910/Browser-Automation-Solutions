@@ -236,6 +236,13 @@ export class AuditStore {
       .all(limit) as Array<Record<string, unknown>>;
   }
 
+  /** 某次运行的动作明细（上报管理后台用），按执行顺序返回。 */
+  listActionsByRun(runId: string, limit = 5000): Array<Record<string, unknown>> {
+    return this.db
+      .prepare('SELECT * FROM action_record WHERE run_id = ? ORDER BY id LIMIT ?')
+      .all(runId, limit) as Array<Record<string, unknown>>;
+  }
+
   /** 历史累计成功次数（跨任务） */
   totalsByAction(): Record<string, number> {
     const rows = this.db

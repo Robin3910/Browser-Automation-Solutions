@@ -1,0 +1,5 @@
+# 替换为你的域名；Caddy 会自动申请并续期 HTTPS 证书
+admin.example.com {
+	encode zstd gzip
+	reverse_proxy admin:3130
+}

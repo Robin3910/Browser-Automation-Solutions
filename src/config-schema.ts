@@ -124,6 +124,21 @@ export const ConfigSchema = z.object({
       keepRuns: z.number().int().min(1).default(3),
     })
     .default({}),
+  reporting: z
+    .object({
+      /** 管理后台地址；留空则不上报 */
+      endpoint: z.string().default(''),
+      /** 上报 token（建议用环境变量传入） */
+      token: z.string().default(''),
+      tokenEnv: z.string().default('ADMIN_REPORT_TOKEN'),
+      accountId: z.string().default('acc-01'),
+      accountLabel: z.string().default(''),
+      deviceName: z.string().default(''),
+      timeoutMs: z.number().int().min(500).default(10_000),
+      /** outbox 文件（相对 dataDir） */
+      outboxFile: z.string().default('report-outbox.json'),
+    })
+    .default({}),
 });
 
 export type AppConfig = z.infer<typeof ConfigSchema>;
@@ -176,6 +191,16 @@ export function configTemplate(): string {
       },
       server: { port: 3123 },
       dirs: { dataDir: 'data', artifactsDir: 'artifacts', keepRuns: 3 },
+      reporting: {
+        endpoint: '',
+        token: '',
+        tokenEnv: 'ADMIN_REPORT_TOKEN',
+        accountId: 'acc-01',
+        accountLabel: '',
+        deviceName: '',
+        timeoutMs: 10000,
+        outboxFile: 'report-outbox.json',
+      },
     },
     null,
     2,

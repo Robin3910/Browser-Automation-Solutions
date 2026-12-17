@@ -1,0 +1,10 @@
+services:
+  admin:
+    build: .
+    restart: unless-stopped
+    env_file: /root/xhs-admin/env
+    ports:
+      # 只监听 127.0.0.1：外部访问走 nginx（后续 https 也在此转发），不直接暴露应用
+      - "127.0.0.1:3130:3130"
+    volumes:
+      - /data/xhs-admin:/data

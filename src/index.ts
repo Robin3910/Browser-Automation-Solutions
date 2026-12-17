@@ -7,6 +7,7 @@ import { RuntimeController, isStateEvent } from './runtime';
 import { RunLogger } from './utils';
 import { startServer } from './server';
 import { launchLoginSession } from './browser/login';
+import { createReporter } from './reporter';
 
 const HELP = `
 小红书 AI 互动助手（浏览器版）
@@ -86,7 +87,17 @@ async function main(): Promise<void> {
         console.log(`[状态] ${event.state}${event.reason ? ` · ${event.reason}` : ''}`);
       }
     });
-    const orchestrator = new Orchestrator({ config, store, runtime, logger });
+    const reporter = createReporter(config);
+    // 上次失败的运行先补报
+    if (reporter) await reporter.flush().catch(() => undefined);
+    const orchestrator = new Orchestrator({
+      config,
+      store,
+      runtime,
+      logger,
+      reporter,
+      account: { accountId: config.reporting.accountId, label: config.reporting.accountLabel || null },
+    });
     const summary = await orchestrator.run();
     logger.close();
     store.close();

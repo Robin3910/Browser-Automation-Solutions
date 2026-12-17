@@ -242,3 +242,67 @@ npm run build:extension              # 构建扩展到 dist-extension/
 npx tsc -p tsconfig.extension.json   # 扩展代码类型检查
 npm test                             # 含 9 项扩展 DOM 测试 + 3 项共享协议测试
 ```
+
+---
+
+## 三、数据管理后台（admin/，Python）
+
+执行端每完成一次任务，就把本次运行的数据（汇总 + 帖子级明细）上报到管理后台；
+后台写库留存，并提供网页查看历史数据、趋势与账号维度统计。
+
+| 部分 | 位置 | 说明 |
+|---|---|---|
+| 后台服务 | `admin/`（FastAPI + SQLite） | 接收入库、查询 API、管理页面、VPS 部署文件 |
+| 上报端 | `src/reporter/` | 组包（配置白名单化）、outbox 落盘与指数退避重试 |
+| 设计文档 | `docs/superpowers/specs/2026-12-16-admin-dashboard-design.md` | 架构、契约、表结构、安全与实施阶段 |
+
+### 启动后台
+
+```bash
+cd admin
+pip install -e ".[dev]"
+
+# PowerShell：初始化管理员与上报 token
+$env:ADMIN_BOOTSTRAP_ADMIN_TOKEN="dev-admin-token"
+$env:ADMIN_BOOTSTRAP_AGENT_TOKEN="dev-agent-token"
+$env:ADMIN_ACCOUNTS="acc-01:账号A,acc-02:账号B"
+python -m xhs_admin --port 3130
+```
+
+浏览器打开 <http://127.0.0.1:3130>，用管理员 token 登录。
+页面包含：总览（汇总卡片 + 每日趋势图）、运行记录（筛选/分页/详情/配置快照）、
+动作明细（按动作/结果/时间筛选、CSV 导出）、账号列表。
+
+### 执行端上报配置（config.json）
+
+```json
+"reporting": {
+  "endpoint": "https://admin.example.com",
+  "token": "",
+  "tokenEnv": "ADMIN_REPORT_TOKEN",
+  "accountId": "acc-01",
+  "accountLabel": "账号A"
+}
+```
+
+token 建议放环境变量 `ADMIN_REPORT_TOKEN`。`npm run dev -- run` 与 `serve` 控制台启动的任务都会在结束时自动上报；
+上报失败会写入 `data/report-outbox.json`，下次启动任务前自动补报（后台按 `runId` 幂等去重）。
+`endpoint` 留空则不上报，行为与之前完全一致。
+
+### 部署到 VPS
+
+`admin/docker-compose.yml` 起 `admin` + `caddy` 两个容器，Caddy 自动申请 HTTPS 证书：
+
+```bash
+cd admin
+cp .env.example .env        # 修改域名、账号与两个 bootstrap token
+# 编辑 Caddyfile，把 admin.example.com 换成你的域名
+docker compose up -d --build
+```
+
+### 测试
+
+```bash
+cd admin && python -m pytest     # 14 项后台 API/鉴权/幂等/分页/登录测试
+npm test                        # Node 侧含 reporter 测试（含对接真实 Python 后台的端到端幂等测试）
+```

@@ -1,0 +1,373 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>互动数据管理后台</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --line:#e5e7eb; --text:#1f2329; --muted:#6b7280;
+          --red:#ff2442; --green:#16a34a; --amber:#d97706; --blue:#2563eb; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:-apple-system,"Segoe UI","Microsoft YaHei",sans-serif; background:var(--bg); color:var(--text); }
+  header { background:#fff; border-bottom:1px solid var(--line); padding:14px 20px; display:flex; align-items:center; gap:14px; flex-wrap:wrap; }
+  header h1 { font-size:16px; margin:0; }
+  header .spacer { flex:1; }
+  main { max-width:1280px; margin:0 auto; padding:16px 20px 40px; }
+  .tabs { display:flex; gap:6px; margin-bottom:16px; }
+  .tabs button { border:1px solid var(--line); background:#fff; border-radius:8px; padding:7px 16px; font-size:13px; cursor:pointer; }
+  .tabs button.active { background:var(--red); border-color:var(--red); color:#fff; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px 16px; margin-bottom:16px; }
+  .card h2 { font-size:14px; margin:0 0 10px; display:flex; align-items:center; gap:8px; }
+  .filters { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+  select, input[type=date], input[type=search] { border:1px solid var(--line); border-radius:8px; padding:6px 10px; font-size:13px; background:#fff; }
+  .stats { display:grid; grid-template-columns:repeat(auto-fit, minmax(140px, 1fr)); gap:10px; }
+  .stat { background:var(--bg); border-radius:8px; padding:10px 12px; font-size:12px; color:var(--muted); }
+  .stat b { display:block; font-size:20px; color:var(--text); margin-top:2px; }
+  .stat .sub { font-size:11px; }
+  table { width:100%; border-collapse:collapse; font-size:12.5px; }
+  th, td { text-align:left; padding:7px 6px; border-bottom:1px solid #f1f5f9; vertical-align:top; }
+  th { color:var(--muted); font-weight:600; }
+  td.num, th.num { text-align:right; font-variant-numeric:tabular-nums; }
+  .badge { display:inline-block; font-size:11px; padding:1px 8px; border-radius:999px; background:#eef2ff; color:#3730a3; }
+  .badge.finished { background:#dcfce7; color:#166534; }
+  .badge.error { background:#fee2e2; color:#991b1b; }
+  .badge.stopped { background:#f1f5f9; color:#475569; }
+  .badge.aborted { background:#fef3c7; color:#92400e; }
+  .outcome-confirmed { color:var(--green); }
+  .outcome-already { color:var(--blue); }
+  .outcome-unknown { color:var(--amber); }
+  .outcome-failed { color:var(--red); }
+  .muted { color:var(--muted); font-size:12px; }
+  .hidden { display:none !important; }
+  .link { color:var(--blue); cursor:pointer; }
+  .pager { display:flex; gap:8px; align-items:center; justify-content:flex-end; margin-top:10px; font-size:12px; }
+  .pager button { border:1px solid var(--line); background:#fff; border-radius:6px; padding:4px 10px; cursor:pointer; }
+  .pager button:disabled { opacity:.4; cursor:default; }
+  #chart { width:100%; height:260px; }
+  .legend { display:flex; gap:14px; font-size:12px; color:var(--muted); flex-wrap:wrap; margin-top:6px; }
+  .legend i { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:4px; }
+  details summary { cursor:pointer; font-size:12.5px; color:var(--blue); }
+  pre { background:var(--bg); border-radius:8px; padding:10px; font-size:12px; overflow:auto; max-height:260px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>互动数据管理后台</h1>
+  <span class="muted" id="whoami"></span>
+  <span class="spacer"></span>
+  <a class="muted" href="/logout">退出登录</a>
+</header>
+<main>
+  <div class="tabs">
+    <button data-tab="overview" class="active">总览</button>
+    <button data-tab="runs">运行记录</button>
+    <button data-tab="actions">动作明细</button>
+    <button data-tab="accounts">账号</button>
+  </div>
+
+  <!-- 总览 -->
+  <section id="tab-overview">
+    <div class="card">
+      <h2>筛选</h2>
+      <div class="filters">
+        <select id="ovRange">
+          <option value="today">今天</option>
+          <option value="7d" selected>近 7 天</option>
+          <option value="30d">近 30 天</option>
+          <option value="all">全部</option>
+        </select>
+        <select id="ovAccount"><option value="">全部账号</option></select>
+        <button id="ovRefresh" style="border:1px solid var(--line);background:#fff;border-radius:8px;padding:6px 12px;cursor:pointer">刷新</button>
+      </div>
+    </div>
+    <div class="card"><h2>汇总</h2><div class="stats" id="ovStats"></div></div>
+    <div class="card">
+      <h2>每日趋势（近 30 天）</h2>
+      <svg id="chart" viewBox="0 0 1000 260" preserveAspectRatio="none"></svg>
+      <div class="legend">
+        <span><i style="background:#ff2442"></i>点赞</span>
+        <span><i style="background:#2563eb"></i>收藏</span>
+        <span><i style="background:#16a34a"></i>关注</span>
+        <span><i style="background:#d97706"></i>评论</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- 运行记录 -->
+  <section id="tab-runs" class="hidden">
+    <div class="card">
+      <h2>筛选</h2>
+      <div class="filters">
+        <select id="runAccount"><option value="">全部账号</option></select>
+        <select id="runStatus">
+          <option value="">全部状态</option>
+          <option value="finished">finished</option>
+          <option value="stopped">stopped</option>
+          <option value="error">error</option>
+          <option value="aborted">aborted</option>
+          <option value="running">running</option>
+        </select>
+        <input type="date" id="runFrom" /> <span class="muted">至</span> <input type="date" id="runTo" />
+        <button id="runRefresh" style="border:1px solid var(--line);background:#fff;border-radius:8px;padding:6px 12px;cursor:pointer">查询</button>
+      </div>
+    </div>
+    <div class="card">
+      <h2>运行记录</h2>
+      <table>
+        <thead><tr>
+          <th>开始时间</th><th>账号</th><th>状态</th><th class="num">扫描</th>
+          <th class="num">确认</th><th class="num">未知</th><th class="num">失败</th><th class="num">明细</th><th></th>
+        </tr></thead>
+        <tbody id="runRows"></tbody>
+      </table>
+      <div class="pager">
+        <span id="runPageInfo"></span>
+        <button id="runPrev">上一页</button><button id="runNext">下一页</button>
+      </div>
+      <div id="runDetail" class="hidden" style="margin-top:14px">
+        <h2>运行详情 <span class="muted" id="runDetailId"></span></h2>
+        <div id="runDetailBody"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 动作明细 -->
+  <section id="tab-actions" class="hidden">
+    <div class="card">
+      <h2>筛选</h2>
+      <div class="filters">
+        <select id="actAccount"><option value="">全部账号</option></select>
+        <select id="actAction">
+          <option value="">全部动作</option><option value="like">like</option>
+          <option value="favorite">favorite</option><option value="follow">follow</option><option value="comment">comment</option>
+        </select>
+        <select id="actOutcome">
+          <option value="">全部结果</option><option value="confirmed">confirmed</option>
+          <option value="already">already</option><option value="unknown">unknown</option><option value="failed">failed</option>
+        </select>
+        <input type="date" id="actFrom" /> <span class="muted">至</span> <input type="date" id="actTo" />
+        <button id="actRefresh" style="border:1px solid var(--line);background:#fff;border-radius:8px;padding:6px 12px;cursor:pointer">查询</button>
+        <button id="actExport" style="border:1px solid var(--line);background:#fff;border-radius:8px;padding:6px 12px;cursor:pointer">导出 CSV</button>
+      </div>
+    </div>
+    <div class="card">
+      <h2>动作明细</h2>
+      <table>
+        <thead><tr><th>时间</th><th>账号</th><th>动作</th><th>结果</th><th>帖子</th><th>失败原因</th></tr></thead>
+        <tbody id="actRows"></tbody>
+      </table>
+      <div class="pager">
+        <span id="actPageInfo"></span>
+        <button id="actPrev">上一页</button><button id="actNext">下一页</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- 账号 -->
+  <section id="tab-accounts" class="hidden">
+    <div class="card">
+      <h2>账号</h2>
+      <table>
+        <thead><tr><th>账号 ID</th><th>名称</th><th>平台</th><th class="num">任务数</th><th>最近运行</th></tr></thead>
+        <tbody id="accountRows"></tbody>
+      </table>
+      <div class="muted" style="margin-top:10px">
+        上报 token 与账号绑定：一个账号可配置多个执行端 token，泄露时单独吊销即可。
+      </div>
+    </div>
+  </section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmtTime = (iso) => iso ? new Date(iso).toLocaleString('zh-CN', { hour12:false }) : '—';
+const fmtShort = (iso) => iso ? new Date(iso).toLocaleString('zh-CN', { month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', hour12:false }) : '—';
+
+async function api(path) {
+  const res = await fetch(path);
+  if (res.status === 401) { location.href = '/login'; throw new Error('unauthorized'); }
+  if (!res.ok) throw new Error('HTTP ' + res.status);
+  return res.json();
+}
+
+async function loadAccounts(selects) {
+  const { items } = await api('/api/v1/accounts');
+  for (const sel of selects) {
+    const current = sel.value;
+    sel.innerHTML = '<option value="">全部账号</option>' +
+      items.map((a) => `<option value="${esc(a.id)}">${esc(a.label)} (${esc(a.id)})</option>`).join('');
+    sel.value = current;
+  }
+  $('accountRows').innerHTML = items.map((a) => `<tr>
+    <td>${esc(a.id)}</td><td>${esc(a.label)}</td><td>${esc(a.platform)}</td>
+    <td class="num">${a.run_count}</td><td>${fmtTime(a.last_run_at)}</td></tr>`).join('');
+}
+
+// ---------- 总览 ----------
+const ACTION_META = [
+  ['like', '点赞', '#ff2442'], ['favorite', '收藏', '#2563eb'],
+  ['follow', '关注', '#16a34a'], ['comment', '评论', '#d97706'],
+];
+
+async function loadOverview() {
+  const range = $('ovRange').value;
+  const account = $('ovAccount').value;
+  const qs = new URLSearchParams({ range });
+  if (account) qs.set('account', account);
+  const o = await api('/api/v1/stats/overview?' + qs);
+  const total = o.actions_confirmed + o.actions_unknown + o.actions_failed;
+  const successRate = total ? Math.round((o.actions_confirmed / total) * 100) : 0;
+  const byAction = o.byAction || {};
+  const actionStats = ACTION_META.map(([key, label]) => {
+    const m = byAction[key] || {};
+    const ok = (m.confirmed || 0) + (m.already || 0);
+    return `<div class="stat">${label}成功<b>${ok}</b>
+      <span class="sub">确认 ${m.confirmed || 0} · 已存在 ${m.already || 0} · 未知 ${m.unknown || 0} · 失败 ${m.failed || 0}</span></div>`;
+  }).join('');
+  $('ovStats').innerHTML = `
+    <div class="stat">任务数<b>${o.runs}</b></div>
+    <div class="stat">动作确认<b>${o.actions_confirmed}</b><span class="sub">成功率 ${successRate}%</span></div>
+    <div class="stat">结果未知<b>${o.actions_unknown}</b></div>
+    <div class="stat">动作失败<b>${o.actions_failed}</b></div>
+    <div class="stat">扫描卡片<b>${o.cards_scanned}</b></div>
+    <div class="stat">评论草稿<b>${o.drafts_created}</b></div>` + actionStats;
+  await loadChart(account);
+}
+
+async function loadChart(account) {
+  const qs = new URLSearchParams();
+  if (account) qs.set('account', account);
+  const { items } = await api('/api/v1/stats/daily?' + qs);
+  const svg = $('chart');
+  const W = 1000, H = 260, PAD = 30;
+  const dates = [...new Set(items.map((i) => i.date))].sort();
+  if (!dates.length) { svg.innerHTML = '<text x="500" y="130" text-anchor="middle" fill="#9ca3af" font-size="14">暂无数据</text>'; return; }
+  const value = (d, action) => items.filter((i) => i.date === d && i.action === action)
+    .reduce((s, i) => s + i.confirmed + i.already, 0);
+  const max = Math.max(1, ...dates.flatMap((d) => ACTION_META.map(([k]) => value(d, k))));
+  const groupW = (W - PAD * 2) / dates.length;
+  const barW = Math.max(2, Math.min(18, groupW / (ACTION_META.length + 1)));
+  let out = '';
+  for (let g = 0; g <= 4; g += 1) {
+    const y = PAD + (H - PAD * 2) * g / 4;
+    const v = Math.round(max * (4 - g) / 4);
+    out += `<line x1="${PAD}" y1="${y}" x2="${W - PAD}" y2="${y}" stroke="#eef2f7" />`;
+    out += `<text x="${PAD - 6}" y="${y + 4}" text-anchor="end" font-size="10" fill="#9ca3af">${v}</text>`;
+  }
+  dates.forEach((d, idx) => {
+    const x0 = PAD + idx * groupW + groupW / 2 - (barW * ACTION_META.length) / 2;
+    ACTION_META.forEach(([key, , color], j) => {
+      const v = value(d, key);
+      const h = (H - PAD * 2) * v / max;
+      out += `<rect x="${x0 + j * barW}" y="${H - PAD - h}" width="${barW - 1}" height="${h}" fill="${color}" rx="1"><title>${d} ${key}: ${v}</title></rect>`;
+    });
+    if (dates.length <= 31) {
+      out += `<text x="${PAD + idx * groupW + groupW / 2}" y="${H - PAD + 14}" text-anchor="middle" font-size="9" fill="#9ca3af">${d.slice(5)}</text>`;
+    }
+  });
+  svg.innerHTML = out;
+}
+
+// ---------- 运行记录 ----------
+const runState = { page: 1, pageSize: 15, total: 0 };
+async function loadRuns() {
+  const qs = new URLSearchParams({ page: runState.page, pageSize: runState.pageSize });
+  for (const [id, key] of [['runAccount', 'account'], ['runStatus', 'status']]) {
+    if ($(id).value) qs.set(key, $(id).value);
+  }
+  if ($('runFrom').value) qs.set('dateFrom', $('runFrom').value);
+  if ($('runTo').value) qs.set('dateTo', $('runTo').value + 'T23:59:59');
+  const data = await api('/api/v1/runs?' + qs);
+  runState.total = data.total;
+  $('runRows').innerHTML = data.items.map((r) => `<tr>
+    <td>${fmtShort(r.started_at)}</td>
+    <td>${esc(r.account_label)} <span class="muted">${esc(r.account_id)}</span></td>
+    <td><span class="badge ${esc(r.status)}">${esc(r.status)}</span></td>
+    <td class="num">${r.summary.cardsScanned ?? 0}</td>
+    <td class="num">${r.summary.actionsConfirmed ?? 0}</td>
+    <td class="num">${r.summary.actionsUnknown ?? 0}</td>
+    <td class="num">${r.summary.actionsFailed ?? 0}</td>
+    <td class="num">${r.actions_reported}</td>
+    <td><span class="link" data-run="${esc(r.run_id)}">详情</span></td>
+  </tr>`).join('') || '<tr><td colspan="9" class="muted">暂无记录</td></tr>';
+  const pages = Math.max(1, Math.ceil(data.total / runState.pageSize));
+  $('runPageInfo').textContent = `第 ${runState.page} / ${pages} 页 · 共 ${data.total} 条`;
+  $('runPrev').disabled = runState.page <= 1;
+  $('runNext').disabled = runState.page >= pages;
+  document.querySelectorAll('[data-run]').forEach((el) => { el.onclick = () => showRun(el.dataset.run); });
+}
+
+async function showRun(runId) {
+  const r = await api('/api/v1/runs/' + encodeURIComponent(runId));
+  $('runDetail').classList.remove('hidden');
+  $('runDetailId').textContent = r.run_id;
+  const rows = r.actions.map((a) => `<tr>
+    <td>${fmtTime(a.created_at)}</td><td>${esc(a.action)}</td>
+    <td class="outcome-${esc(a.outcome)}">${esc(a.outcome)}</td>
+    <td>${esc(a.post_title || a.post_hash.slice(0, 12))}</td>
+    <td>${esc(a.failure_reason || '')}</td></tr>`).join('');
+  $('runDetailBody').innerHTML = `
+    <div class="stats" style="margin-bottom:10px">
+      <div class="stat">账号<b style="font-size:14px">${esc(r.account_label)}</b></div>
+      <div class="stat">开始<b style="font-size:14px">${fmtTime(r.started_at)}</b></div>
+      <div class="stat">结束<b style="font-size:14px">${fmtTime(r.finished_at)}</b></div>
+      <div class="stat">上报明细<b>${r.actions_reported}</b></div>
+    </div>
+    <table><thead><tr><th>时间</th><th>动作</th><th>结果</th><th>帖子</th><th>失败原因</th></tr></thead>
+    <tbody>${rows || '<tr><td colspan="5" class="muted">本次运行未上报明细</td></tr>'}</tbody></table>
+    <details style="margin-top:10px"><summary>配置快照</summary><pre>${esc(JSON.stringify(r.configSnapshot, null, 2))}</pre></details>`;
+  $('runDetail').scrollIntoView({ behavior: 'smooth' });
+}
+
+// ---------- 动作明细 ----------
+const actState = { page: 1, pageSize: 50 };
+function actQs() {
+  const qs = new URLSearchParams({ page: actState.page, pageSize: actState.pageSize });
+  for (const [id, key] of [['actAccount', 'account'], ['actAction', 'action'], ['actOutcome', 'outcome']]) {
+    if ($(id).value) qs.set(key, $(id).value);
+  }
+  if ($('actFrom').value) qs.set('dateFrom', $('actFrom').value);
+  if ($('actTo').value) qs.set('dateTo', $('actTo').value + 'T23:59:59');
+  return qs;
+}
+async function loadActions() {
+  const data = await api('/api/v1/actions?' + actQs());
+  $('actRows').innerHTML = data.items.map((a) => `<tr>
+    <td>${fmtTime(a.created_at)}</td><td>${esc(a.account_id)}</td><td>${esc(a.action)}</td>
+    <td class="outcome-${esc(a.outcome)}">${esc(a.outcome)}</td>
+    <td>${esc(a.post_title || a.post_hash.slice(0, 12))}</td><td>${esc(a.failure_reason || '')}</td>
+  </tr>`).join('') || '<tr><td colspan="6" class="muted">暂无明细</td></tr>';
+  const pages = Math.max(1, Math.ceil(data.total / actState.pageSize));
+  $('actPageInfo').textContent = `第 ${actState.page} / ${pages} 页 · 共 ${data.total} 条`;
+  $('actPrev').disabled = actState.page <= 1;
+  $('actNext').disabled = actState.page >= pages;
+}
+
+// ---------- tabs ----------
+const loaders = { overview: loadOverview, runs: loadRuns, actions: loadActions, accounts: () => loadAccounts([]) };
+document.querySelectorAll('.tabs button').forEach((btn) => {
+  btn.onclick = () => {
+    document.querySelectorAll('.tabs button').forEach((b) => b.classList.toggle('active', b === btn));
+    for (const tab of ['overview', 'runs', 'actions', 'accounts']) {
+      $('tab-' + tab).classList.toggle('hidden', tab !== btn.dataset.tab);
+    }
+    loaders[btn.dataset.tab]?.();
+  };
+});
+
+$('ovRefresh').onclick = loadOverview;
+$('ovRange').onchange = loadOverview;
+$('ovAccount').onchange = loadOverview;
+$('runRefresh').onclick = () => { runState.page = 1; loadRuns(); };
+$('runPrev').onclick = () => { runState.page -= 1; loadRuns(); };
+$('runNext').onclick = () => { runState.page += 1; loadRuns(); };
+$('actRefresh').onclick = () => { actState.page = 1; loadActions(); };
+$('actPrev').onclick = () => { actState.page -= 1; loadActions(); };
+$('actNext').onclick = () => { actState.page += 1; loadActions(); };
+$('actExport').onclick = () => { location.href = '/api/v1/export.csv?' + actQs(); };
+
+loadAccounts([$('ovAccount'), $('runAccount'), $('actAccount')]);
+loadOverview();
+</script>
+</body>
+</html>

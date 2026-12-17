@@ -1,0 +1,270 @@
+"""FastAPI 应用：上报接口、查询接口与管理页面。"""
+
+from __future__ import annotations
+
+import os
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from pydantic import ValidationError
+
+from . import __version__
+from .config import Settings
+from .db import Database, hash_token
+from .schemas import RunReport, utc_now_iso
+
+COOKIE_NAME = "xhs_admin_session"
+STATIC_DIR = Path(__file__).parent / "static"
+
+
+def _range_start(range_value: str) -> str | None:
+    now = datetime.now(timezone.utc)
+    mapping = {
+        "today": now.replace(hour=0, minute=0, second=0, microsecond=0),
+        "7d": now - timedelta(days=7),
+        "30d": now - timedelta(days=30),
+        "all": None,
+    }
+    start = mapping.get(range_value, mapping["7d"])
+    return start.isoformat() if start else None
+
+
+class BearerAuth:
+    """解析 Bearer token 或管理页 cookie，校验角色。"""
+
+    def __init__(self, db: Database) -> None:
+        self.db = db
+
+    def _row(self, request: Request):
+        header = request.headers.get("authorization", "")
+        token: str | None = None
+        if header.lower().startswith("bearer "):
+            token = header[7:].strip()
+        if not token:
+            cookie = request.cookies.get(COOKIE_NAME)
+            if cookie:
+                return self.db.conn.execute(
+                    "SELECT * FROM api_token WHERE token_hash = ? AND role = 'admin' AND revoked_at IS NULL",
+                    (cookie,),
+                ).fetchone()
+            return None
+        return self.db.find_token(token)
+
+    def agent(self, request: Request):
+        row = self._row(request)
+        if row is None or row["role"] != "agent":
+            raise HTTPException(status_code=401, detail="无效的上报 token")
+        return row
+
+    def admin(self, request: Request):
+        row = self._row(request)
+        if row is None or row["role"] != "admin":
+            raise HTTPException(status_code=401, detail="需要管理员权限")
+        return row
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    settings = settings or Settings.from_env()
+    db = Database(settings.db_path)
+    auth = BearerAuth(db)
+
+    # 初始化账号与引导 token（只在不存在时创建）
+    for account_id, label in settings.accounts.items():
+        db.ensure_account(account_id, label)
+    if settings.bootstrap_admin_token:
+        db.create_token(settings.bootstrap_admin_token, "admin", None, "bootstrap-admin")
+    if settings.bootstrap_agent_token:
+        # 确保绑定的账号存在，否则外键失败
+        db.ensure_account(
+            settings.bootstrap_agent_account,
+            settings.accounts.get(settings.bootstrap_agent_account, settings.bootstrap_agent_account),
+        )
+        db.create_token(
+            settings.bootstrap_agent_token, "agent", settings.bootstrap_agent_account, "bootstrap-agent"
+        )
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        yield
+        db.close()
+
+    app = FastAPI(
+        title="xhs-admin",
+        version=__version__,
+        docs_url="/api/docs",
+        openapi_url="/api/openapi.json",
+        lifespan=lifespan,
+    )
+
+    @app.middleware("http")
+    async def limit_body(request: Request, call_next):
+        length = request.headers.get("content-length")
+        if length and int(length) > settings.max_body_bytes:
+            return JSONResponse({"detail": "请求体过大"}, status_code=413)
+        return await call_next(request)
+
+    @app.get("/healthz")
+    def healthz():
+        return {"ok": True, "version": __version__}
+
+    # ---------- 上报 ----------
+
+    @app.post("/api/v1/reports")
+    async def post_report(request: Request, token=Depends(auth.agent)):
+        raw = await request.body()
+        try:
+            report = RunReport.model_validate_json(raw)
+        except ValidationError as err:
+            raise HTTPException(
+                status_code=422, detail=err.errors(include_url=False, include_context=False)
+            ) from err
+        if token["account_id"] and token["account_id"] != report.account.accountId:
+            raise HTTPException(status_code=403, detail="token 只能上报绑定的账号数据")
+        result = db.record_report(report, payload_size=len(raw))
+        return result
+
+    @app.get("/api/v1/me")
+    def me(token=Depends(auth.agent)):
+        return {"role": token["role"], "accountId": token["account_id"], "label": token["label"]}
+
+    # ---------- 查询 ----------
+
+    @app.get("/api/v1/runs")
+    def runs(
+        account: str | None = None,
+        status: str | None = None,
+        dateFrom: str | None = None,
+        dateTo: str | None = None,
+        page: int = 1,
+        pageSize: int = Query(default=20, ge=1, le=200),
+        _=Depends(auth.admin),
+    ):
+        return db.list_runs(
+            account=account, status=status, date_from=dateFrom, date_to=dateTo, page=page, page_size=pageSize
+        )
+
+    @app.get("/api/v1/runs/{run_id}")
+    def run_detail(run_id: str, _=Depends(auth.admin)):
+        item = db.get_run(run_id)
+        if item is None:
+            raise HTTPException(status_code=404, detail="运行记录不存在")
+        return item
+
+    @app.get("/api/v1/actions")
+    def actions(
+        account: str | None = None,
+        action: str | None = None,
+        outcome: str | None = None,
+        dateFrom: str | None = None,
+        dateTo: str | None = None,
+        page: int = 1,
+        pageSize: int = Query(default=50, ge=1, le=500),
+        _=Depends(auth.admin),
+    ):
+        return db.list_actions(
+            account=account,
+            action=action,
+            outcome=outcome,
+            date_from=dateFrom,
+            date_to=dateTo,
+            page=page,
+            page_size=pageSize,
+        )
+
+    @app.get("/api/v1/stats/overview")
+    def overview(range: str = "7d", account: str | None = None, _=Depends(auth.admin)):
+        return db.stats_overview(account=account, date_from=_range_start(range))
+
+    @app.get("/api/v1/stats/daily")
+    def daily(
+        account: str | None = None,
+        dateFrom: str | None = None,
+        dateTo: str | None = None,
+        _=Depends(auth.admin),
+    ):
+        if dateFrom is None:
+            dateFrom = _range_start("30d")
+        return {"items": db.stats_daily(account=account, date_from=dateFrom, date_to=dateTo)}
+
+    @app.get("/api/v1/accounts")
+    def accounts(_=Depends(auth.admin)):
+        return {"items": db.list_accounts()}
+
+    @app.get("/api/v1/export.csv")
+    def export_csv(
+        account: str | None = None,
+        dateFrom: str | None = None,
+        dateTo: str | None = None,
+        _=Depends(auth.admin),
+    ):
+        data = db.list_actions(
+            account=account, date_from=dateFrom, date_to=dateTo, page=1, page_size=500
+        )
+        lines = ["created_at,account_id,action,outcome,post_hash,failure_reason"]
+        for item in data["items"]:
+            reason = (item.get("failure_reason") or "").replace(",", "；")
+            lines.append(
+                f"{item['created_at']},{item['account_id']},{item['action']},{item['outcome']},"
+                f"{item['post_hash']},{reason}"
+            )
+        return Response(
+            "\n".join(lines),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": "attachment; filename=actions.csv"},
+        )
+
+    # ---------- 管理页面 ----------
+
+    @app.get("/", response_class=HTMLResponse)
+    def index(request: Request):
+        if db.conn.execute(
+            "SELECT 1 FROM api_token WHERE token_hash = ? AND role='admin' AND revoked_at IS NULL",
+            (request.cookies.get(COOKIE_NAME) or "",),
+        ).fetchone() is None:
+            return RedirectResponse("/login")
+        return (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+
+    @app.get("/login", response_class=HTMLResponse)
+    def login_page():
+        return (STATIC_DIR / "login.html").read_text(encoding="utf-8")
+
+    @app.post("/login")
+    async def login(request: Request):
+        form = await request.form()
+        token = str(form.get("token", "")).strip()
+        row = db.find_token(token) if token else None
+        if row is None or row["role"] != "admin":
+            return RedirectResponse("/login?error=1", status_code=303)
+        response = RedirectResponse("/", status_code=303)
+        response.set_cookie(
+            COOKIE_NAME,
+            hash_token(token),
+            httponly=True,
+            samesite="strict",
+            secure=os.environ.get("ADMIN_INSECURE_COOKIE", "") != "1",
+            max_age=7 * 24 * 3600,
+        )
+        return response
+
+    @app.get("/logout")
+    def logout():
+        response = RedirectResponse("/login", status_code=303)
+        response.delete_cookie(COOKIE_NAME)
+        return response
+
+    @app.post("/api/v1/maintenance/prune")
+    def prune(_=Depends(auth.admin)):
+        return db.prune(settings.retention_days)
+
+    @app.get("/api/v1/maintenance/info")
+    def maintenance_info(_=Depends(auth.admin)):
+        return {
+            "now": utc_now_iso(),
+            "retentionDays": settings.retention_days,
+            "dbPath": settings.db_path,
+        }
+
+    return app
