@@ -291,14 +291,24 @@ token 建议放环境变量 `ADMIN_REPORT_TOKEN`。`npm run dev -- run` 与 `ser
 
 ### 部署到 VPS
 
-`admin/docker-compose.yml` 起 `admin` + `caddy` 两个容器，Caddy 自动申请 HTTPS 证书：
+服务器上的一键部署（拉取 main 最新代码 → 重建镜像 → 重启 → 健康检查）：
 
 ```bash
-cd admin
-cp .env.example .env        # 修改域名、账号与两个 bootstrap token
-# 编辑 Caddyfile，把 admin.example.com 换成你的域名
-docker compose up -d --build
+/root/xhs-admin/deploy.sh            # 拉取最新代码并部署
+/root/xhs-admin/deploy.sh --no-pull  # 只重建重启
 ```
+
+服务器目录布局：
+
+| 路径 | 说明 |
+|---|---|
+| `/root/xhs-admin/repo` | git 仓库（脚本会 `git reset --hard origin/main`） |
+| `/root/xhs-admin/env` | 环境变量（token、账号），不随代码更新，权限 600 |
+| `/root/xhs-admin/deploy.sh` | 一键部署入口 |
+| `/data/xhs-admin/admin.db` | 数据库 |
+
+服务监听 `0.0.0.0:3130`。后续上 https：在 nginx 里把 443 反代到 `127.0.0.1:3130`
+（示例见 `admin/deploy/nginx-xhs-admin.conf.example`），并把 env 里的 `ADMIN_BIND=127.0.0.1` 改掉对外暴露。
 
 ### 测试
 
