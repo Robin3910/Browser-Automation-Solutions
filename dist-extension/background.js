@@ -4166,6 +4166,19 @@ var xhsExtBackground = (() => {
       artifactsDir: external_exports.string().default("artifacts"),
       /** 保留最近 N 次任务的 trace/截图（方案 6） */
       keepRuns: external_exports.number().int().min(1).default(3)
+    }).default({}),
+    reporting: external_exports.object({
+      /** 管理后台地址；留空则不上报 */
+      endpoint: external_exports.string().default(""),
+      /** 上报 token（建议用环境变量传入） */
+      token: external_exports.string().default(""),
+      tokenEnv: external_exports.string().default("ADMIN_REPORT_TOKEN"),
+      accountId: external_exports.string().default("acc-01"),
+      accountLabel: external_exports.string().default(""),
+      deviceName: external_exports.string().default(""),
+      timeoutMs: external_exports.number().int().min(500).default(1e4),
+      /** outbox 文件（相对 dataDir） */
+      outboxFile: external_exports.string().default("report-outbox.json")
     }).default({})
   });
   var DEFAULT_CONFIG = ConfigSchema.parse({
@@ -4213,7 +4226,17 @@ var xhsExtBackground = (() => {
           comment: { dailyLimit: 9999 }
         },
         server: { port: 3123 },
-        dirs: { dataDir: "data", artifactsDir: "artifacts", keepRuns: 3 }
+        dirs: { dataDir: "data", artifactsDir: "artifacts", keepRuns: 3 },
+        reporting: {
+          endpoint: "",
+          token: "",
+          tokenEnv: "ADMIN_REPORT_TOKEN",
+          accountId: "acc-01",
+          accountLabel: "",
+          deviceName: "",
+          timeoutMs: 1e4,
+          outboxFile: "report-outbox.json"
+        }
       },
       null,
       2
@@ -4737,6 +4760,13 @@ var xhsExtBackground = (() => {
       const all = await txAll("actions", (s) => s.getAll());
       return all.reverse().slice(0, limit);
     }
+    /** 某次运行的动作明细（上报管理后台用） */
+    async listActionsByRun(runId, limit = 5e3) {
+      const all = await txAll("actions", (s) => s.getAll());
+      const rows = all.filter((r) => r.runId === runId);
+      rows.sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
+      return rows.slice(0, limit);
+    }
     /** 历史累计成功次数（跨任务）：like/favorite/follow/comment */
     async totalsByAction() {
       const all = await txAll("actions", (s) => s.getAll());
@@ -4859,6 +4889,194 @@ var xhsExtBackground = (() => {
     await chrome.storage.session.set({ [STATE_KEY]: { ...state, events } });
   }
 
+  // extension/src/shared/reporter.ts
+  var OUTBOX_KEY = "reportOutbox";
+  var BACKOFF_MS = [6e4, 5 * 6e4, 15 * 6e4, 60 * 6e4];
+  var MAX_ATTEMPTS_PER_FLUSH = 5;
+  async function loadOutbox() {
+    const result = await chrome.storage.local.get(OUTBOX_KEY);
+    const raw = result[OUTBOX_KEY];
+    return Array.isArray(raw) ? raw : [];
+  }
+  async function saveOutbox(items) {
+    await chrome.storage.local.set({ [OUTBOX_KEY]: items });
+  }
+  async function enqueue(item) {
+    const items = (await loadOutbox()).filter((existing) => existing.id !== item.runId);
+    items.push({
+      id: item.runId,
+      payload: item,
+      attempts: 0,
+      nextAttemptAt: (/* @__PURE__ */ new Date()).toISOString(),
+      createdAt: (/* @__PURE__ */ new Date()).toISOString()
+    });
+    await saveOutbox(items);
+  }
+  async function pending(now = Date.now()) {
+    return (await loadOutbox()).filter((item) => Date.parse(item.nextAttemptAt) <= now);
+  }
+  async function markAttempt(id, error) {
+    const items = await loadOutbox();
+    const item = items.find((i) => i.id === id);
+    if (!item) return;
+    const attempts = item.attempts + 1;
+    const delay = BACKOFF_MS[Math.min(attempts - 1, BACKOFF_MS.length - 1)] ?? BACKOFF_MS[BACKOFF_MS.length - 1];
+    item.attempts = attempts;
+    item.lastError = error;
+    item.nextAttemptAt = new Date(Date.now() + delay).toISOString();
+    await saveOutbox(items);
+  }
+  async function remove(id) {
+    await saveOutbox((await loadOutbox()).filter((item) => item.id !== id));
+  }
+  async function sendReport(config, report, fetchImpl = fetch) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), config.timeoutMs || 1e4);
+    try {
+      const response = await fetchImpl(`${config.endpoint.replace(/\/$/, "")}/api/v1/reports`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${config.token}` },
+        body: JSON.stringify(report),
+        signal: controller.signal
+      });
+      if (!response.ok) {
+        const text = await response.text().catch(() => "");
+        return { ok: false, status: response.status, error: `HTTP ${response.status}: ${text.slice(0, 200)}` };
+      }
+      return { ok: true, status: response.status };
+    } catch (err) {
+      return { ok: false, error: err.message };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  async function submit(config, report, fetchImpl) {
+    const result = await sendReport(config, report, fetchImpl);
+    if (!result.ok) {
+      await enqueue(report);
+      await markAttempt(report.runId, result.error ?? `HTTP ${result.status}`);
+    }
+    return result;
+  }
+  async function flush(config, fetchImpl) {
+    const items = (await pending()).slice(0, MAX_ATTEMPTS_PER_FLUSH);
+    let sent = 0;
+    let failed = 0;
+    for (const item of items) {
+      const result = await sendReport(config, item.payload, fetchImpl);
+      if (result.ok) {
+        await remove(item.id);
+        sent += 1;
+      } else {
+        await markAttempt(item.id, result.error ?? `HTTP ${result.status}`);
+        failed += 1;
+      }
+    }
+    return { sent, failed };
+  }
+
+  // src/reporter/schema.ts
+  var REPORT_SCHEMA_VERSION = 1;
+  function emptyOutcomeCounts() {
+    return { confirmed: 0, already: 0, unknown: 0, failed: 0 };
+  }
+  function emptyActionCounts() {
+    return {
+      like: emptyOutcomeCounts(),
+      favorite: emptyOutcomeCounts(),
+      follow: emptyOutcomeCounts(),
+      comment: { drafted: 0, published: 0 }
+    };
+  }
+
+  // src/reporter/build.ts
+  var CONFIG_WHITELIST = [
+    "stage",
+    "interestTopics",
+    "excludeKeywords",
+    "maxCardsPerSession",
+    "scrollPauseMs",
+    "actionPauseMs",
+    "maxConsecutiveFailures",
+    "skipOnFailure",
+    "enableExcludeFilter",
+    "blockedPostTypes",
+    "blockingRiskFlags",
+    "favoriteFolder",
+    "maxEmptyScrolls"
+  ];
+  var ACTION_WHITELIST = ["like", "favorite", "follow"];
+  function pick(source, keys) {
+    const out = {};
+    for (const key of keys) {
+      const value = source[key];
+      if (value !== void 0) out[key] = value;
+    }
+    return out;
+  }
+  function channelSnapshot(config) {
+    const snapshot = pick(config, CONFIG_WHITELIST);
+    const actions = config.actions;
+    if (actions) {
+      const safeActions = {};
+      for (const action of ACTION_WHITELIST) {
+        if (actions[action]) safeActions[action] = pick(actions[action], ["enabled", "dailyLimit", "cooldownMs"]);
+      }
+      if (actions.comment) safeActions.comment = pick(actions.comment, ["dailyLimit"]);
+      snapshot.actions = safeActions;
+    }
+    const thresholds = config.thresholds;
+    if (thresholds) snapshot.thresholds = pick(thresholds, ["like", "favorite", "follow", "draftComment"]);
+    return snapshot;
+  }
+  function buildReport(options) {
+    const { summary, config } = options;
+    const actions = options.actionRows ?? (options.store ? options.store.listActionsByRun(summary.runId, options.maxActions ?? 5e3) : []);
+    const actionCounts = emptyActionCounts();
+    const events = actions.map((row) => {
+      const action = String(row.action);
+      const outcome = String(row.outcome);
+      if (action === "comment") {
+        if (outcome === "confirmed" || outcome === "already") actionCounts.comment.published += 1;
+      } else if (action in actionCounts) {
+        const bucket = actionCounts[action];
+        if (outcome in bucket) bucket[outcome] += 1;
+      }
+      return {
+        postHash: String(row.text_hash),
+        action,
+        outcome,
+        createdAt: String(row.created_at),
+        failureReason: row.failure_reason ?? null
+      };
+    });
+    return {
+      schemaVersion: REPORT_SCHEMA_VERSION,
+      runId: summary.runId,
+      client: options.client ?? { type: "node", version: "0.1.0" },
+      account: { platform: "xhs", accountId: options.accountId, label: options.accountLabel ?? null },
+      device: { name: options.deviceName ?? null },
+      stage: Number(config.stage ?? 3),
+      status: options.status,
+      startedAt: summary.startedAt,
+      finishedAt: summary.finishedAt ?? null,
+      timezone: options.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
+      summary: {
+        cardsScanned: summary.cardsScanned,
+        cardsSkippedDuplicate: summary.cardsSkippedDuplicate,
+        cardsSkippedExcluded: summary.cardsSkippedExcluded,
+        decisionsMade: summary.decisionsMade,
+        actionsConfirmed: summary.actionsConfirmed,
+        actionsUnknown: summary.actionsUnknown,
+        actionsFailed: summary.actionsFailed,
+        draftsCreated: summary.draftsCreated
+      },
+      actionCounts,
+      actions: events,
+      configSnapshot: channelSnapshot(config)
+    };
+  }
+
   // extension/src/background/index.ts
   var store = new IDBAuditStore();
   var ALARM = "xhs-step";
@@ -4945,6 +5163,7 @@ var xhsExtBackground = (() => {
         await saveStepState(state);
         return;
       }
+      void flushReporting().catch(() => void 0);
       const { state: pageState } = await sendC(state, tab.id, { type: "DETECT_STATE" });
       if (pageState === "captcha" || pageState === "login") {
         log(state, "warn", "pause", `\u9875\u9762\u72B6\u6001 ${pageState}\uFF0C\u4EFB\u52A1\u6682\u505C\u7B49\u5F85\u4EBA\u5DE5\u5904\u7406`);
@@ -5030,6 +5249,7 @@ var xhsExtBackground = (() => {
           log(state, "info", "run", `\u5DF2\u626B\u63CF ${state.summary.cardsScanned} \u5F20\u5361\u7247\uFF0C\u8FBE\u5230\u914D\u7F6E\u6570\u91CF\uFF0C\u4EFB\u52A1\u7ED3\u675F`);
           await saveStepState(state);
           await store.finishRun(state.runId, state.summary);
+          await reportRun(state, config, "finished");
           return;
         }
         const result = await sendC(state, tab.id, { type: "COLLECT_CARDS" });
@@ -5069,6 +5289,7 @@ var xhsExtBackground = (() => {
         log(state, "info", "run", `\u5DF2\u626B\u63CF ${state.summary.cardsScanned} \u5F20\u5361\u7247\uFF0C\u8FBE\u5230\u914D\u7F6E\u6570\u91CF\uFF0C\u4EFB\u52A1\u7ED3\u675F`);
         await saveStepState(state);
         await store.finishRun(state.runId, state.summary);
+        await reportRun(state, config, "finished");
         return;
       }
       await saveStepState(state);
@@ -5196,10 +5417,10 @@ var xhsExtBackground = (() => {
     const task = state.activeAction;
     if (!task) return;
     const actions = task.actions?.length ? task.actions : [{ action: task.commentText ? "comment" : task.action, text: task.commentText }];
-    const pending = actions;
+    const pending2 = actions;
     const result = await sendC(state, tabId, {
       type: "EXECUTE_BATCH",
-      actions: pending,
+      actions: pending2,
       title: task.title,
       authorName: task.authorName,
       comment: config.ai.autoComment && config.task.stage === 3
@@ -5221,7 +5442,7 @@ var xhsExtBackground = (() => {
         if (r.ok) {
           state.summary.commentsPublished += 1;
           await store.saveComment(state.runId, task.cardHash, "confirmed");
-          log(state, "action", "comment", `\u8BC4\u8BBA\u5DF2\u53D1\u5E03\uFF1A${truncate(pending.find((a) => a.action === "comment")?.text ?? "", 30)}`);
+          log(state, "action", "comment", `\u8BC4\u8BBA\u5DF2\u53D1\u5E03\uFF1A${truncate(pending2.find((a) => a.action === "comment")?.text ?? "", 30)}`);
         } else {
           log(state, "error", "comment", `\u8BC4\u8BBA\u53D1\u5E03\u5931\u8D25\uFF1A${r.reason ?? "\u672A\u77E5\u539F\u56E0"}`);
           if (config.task.skipOnFailure) {
@@ -5289,6 +5510,44 @@ var xhsExtBackground = (() => {
     log(state, "info", "action", `\u6279\u6B21\u6267\u884C\u5B8C\u6210\uFF1A${actions.map((a) => a.action).join("\u2192")}\u300C${truncate(task.title, 25)}\u300D`);
     await saveStepState(state);
   }
+  function reportingConfig(config) {
+    const { reporting } = config;
+    if (!reporting.endpoint || !reporting.token) return null;
+    return {
+      endpoint: reporting.endpoint,
+      token: reporting.token,
+      accountId: reporting.accountId,
+      accountLabel: reporting.accountLabel,
+      deviceName: reporting.deviceName,
+      timeoutMs: reporting.timeoutMs
+    };
+  }
+  async function reportRun(state, config, status) {
+    const rc = reportingConfig(config);
+    if (!rc) return;
+    try {
+      const rows = await store.listActionsByRun?.(state.runId) ?? [];
+      const report = buildReport({
+        actionRows: rows,
+        summary: { ...state.summary, runId: state.runId, startedAt: state.startedAt, finishedAt: (/* @__PURE__ */ new Date()).toISOString() },
+        status,
+        accountId: rc.accountId,
+        accountLabel: rc.accountLabel || null,
+        deviceName: rc.deviceName || null,
+        config,
+        client: { type: "extension", version: chrome.runtime.getManifest?.().version ?? "0.1.0" }
+      });
+      const result = await submit(rc, report);
+      if (!result.ok) console.warn(`[report] \u4E0A\u62A5\u5931\u8D25\uFF0C\u5DF2\u5B58\u5165 outbox\uFF1A${result.error}`);
+    } catch (err) {
+      console.warn(`[report] \u4E0A\u62A5\u8FC7\u7A0B\u51FA\u9519\uFF1A${err.message}`);
+    }
+  }
+  async function flushReporting() {
+    const rc = reportingConfig(await getConfig());
+    if (!rc) return;
+    await flush(rc);
+  }
   async function handlePendingFollow(state, tabId) {
     if (!state.pendingFollow) return false;
     const result = await sendC(state, tabId, { type: "EXECUTE_FOLLOW", name: state.pendingFollow.name });
@@ -5355,7 +5614,8 @@ var xhsExtBackground = (() => {
                 comment: { ...config.actions.comment, ...patch.actions?.comment ?? {} }
               },
               server: { ...config.server, ...patch.server ?? {} },
-              dirs: { ...config.dirs, ...patch.dirs ?? {} }
+              dirs: { ...config.dirs, ...patch.dirs ?? {} },
+              reporting: { ...config.reporting, ...patch.reporting ?? {} }
             };
             const validated = ConfigSchema.parse(merged);
             await chrome.storage.local.set({ config: validated });
@@ -5419,6 +5679,7 @@ var xhsExtBackground = (() => {
               state.queue = [];
               await saveState(state);
               await store.finishRun(state.runId, state.summary);
+              await reportRun(state, await getConfig(), "stopped");
             }
             sendResponse({ ok: true });
             break;

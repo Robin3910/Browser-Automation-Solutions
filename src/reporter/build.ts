@@ -3,7 +3,6 @@
  * - 配置快照白名单化：只包含业务字段，绝不带出 ai.apiKey 等敏感信息。
  * - 动作计数由明细重算，与后台规则一致。
  */
-import type { AuditStore } from '../db';
 import type { RunSummary } from '../types';
 import {
   emptyActionCounts,
@@ -58,9 +57,15 @@ export function channelSnapshot(config: Record<string, unknown>): Record<string,
   return snapshot;
 }
 
+export interface ActionRowSource {
+  listActionsByRun(runId: string, limit?: number): Array<Record<string, unknown>>;
+}
+
 export interface BuildReportOptions {
   /** 审计库；为 null 时不上报动作明细 */
-  store?: AuditStore | null;
+  store?: ActionRowSource | null;
+  /** 直接给入的明细行（扩展版从 IndexedDB 异步读取后传入），优先于 store */
+  actionRows?: Array<Record<string, unknown>> | null;
   summary: RunSummary;
   status: ReportRunStatus;
   accountId: string;
@@ -75,9 +80,8 @@ export interface BuildReportOptions {
 
 export function buildReport(options: BuildReportOptions): RunReport {
   const { summary, config } = options;
-  const actions = options.store
-    ? options.store.listActionsByRun(summary.runId, options.maxActions ?? 5000)
-    : [];
+  const actions = options.actionRows
+    ?? (options.store ? options.store.listActionsByRun(summary.runId, options.maxActions ?? 5000) : []);
 
   const actionCounts = emptyActionCounts();
   const events = actions.map((row) => {

@@ -113,6 +113,10 @@ async function loadConfig(): Promise<void> {
   input('exclude').value = config.task.excludeKeywords.join('，');
   input('model').value = config.ai.model;
   input('apiKey').value = config.ai.apiKey ?? '';
+  input('reportEndpoint').value = config.reporting.endpoint;
+  input('reportToken').value = config.reporting.token;
+  input('reportAccountId').value = config.reporting.accountId;
+  input('reportAccountLabel').value = config.reporting.accountLabel;
   (input('draftMaxLength') as HTMLInputElement).value = String(config.ai.draftMaxLength);
   // 每日上限与相关性阈值
   (input('likeLimit') as HTMLInputElement).value = String(config.actions.like.dailyLimit);
@@ -165,6 +169,7 @@ $('resume').onclick = async () => { await send({ type: 'RESUME_RUN' }); await re
 $('stop').onclick = async () => { await send({ type: 'STOP_RUN' }); await refresh(); };
 
 const CONFIG_INPUT_IDS = ['stage', 'maxCards', 'actionPauseMs', 'skipOnFailure', 'topics', 'exclude', 'apiKey', 'model', 'enableLike', 'enableFavorite', 'enableFollow', 'autoComment', 'enableVision', 'draftMaxLength',
+  'reportEndpoint', 'reportToken', 'reportAccountId', 'reportAccountLabel',
   'likeLimit', 'favoriteLimit', 'followLimit', 'commentLimit',
   'thresholdLike', 'thresholdFavorite', 'thresholdFollow', 'thresholdDraftComment'];
 
@@ -190,6 +195,12 @@ async function saveConfig(): Promise<void> {
         excludeKeywords: input('exclude').value.split(/[,，]/).map((s) => s.trim()).filter(Boolean),
       },
       ai: { model: input('model').value.trim() || 'deepseek-v4-flash', apiKey: input('apiKey').value.trim(), autoComment: (input('autoComment') as HTMLInputElement).checked, enableVision: (input('enableVision') as HTMLInputElement).checked, draftMaxLength: clampLength(input('draftMaxLength').value, 20) },
+      reporting: {
+        endpoint: input('reportEndpoint').value.trim(),
+        token: input('reportToken').value.trim(),
+        accountId: input('reportAccountId').value.trim() || 'acc-01',
+        accountLabel: input('reportAccountLabel').value.trim(),
+      },
       thresholds: {
         like: clamp01(input('thresholdLike').value, 0.5),
         favorite: clamp01(input('thresholdFavorite').value, 0.7),
@@ -227,6 +238,10 @@ async function saveConfig(): Promise<void> {
         (input('thresholdFavorite') as HTMLInputElement).value = String(result.config.thresholds.favorite);
         (input('thresholdFollow') as HTMLInputElement).value = String(result.config.thresholds.follow);
         (input('thresholdDraftComment') as HTMLInputElement).value = String(result.config.thresholds.draftComment);
+        input('reportEndpoint').value = result.config.reporting.endpoint;
+        input('reportToken').value = result.config.reporting.token;
+        input('reportAccountId').value = result.config.reporting.accountId;
+        input('reportAccountLabel').value = result.config.reporting.accountLabel;
       }
     } else {
       $('saveHint').className = 'muted err';

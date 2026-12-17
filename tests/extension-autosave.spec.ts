@@ -30,6 +30,10 @@ function fullConfig(maxCards = 100) {
     },
     server: { port: 8787 },
     dirs: { artifacts: 'artifacts', database: 'data/xhs.db' },
+    reporting: {
+      endpoint: '', token: '', tokenEnv: 'ADMIN_REPORT_TOKEN', accountId: 'acc-01',
+      accountLabel: '', deviceName: '', timeoutMs: 10000, outboxFile: 'report-outbox.json',
+    },
   };
 }
 
@@ -56,6 +60,7 @@ async function loadPanel(page, { openSettings = true } = {}) {
                 follow: { ...window.__config.actions.follow, ...(patch.actions?.follow ?? {}) },
                 comment: { ...window.__config.actions.comment, ...(patch.actions?.comment ?? {}) },
               },
+              reporting: { ...(window.__config.reporting ?? {}), ...(patch.reporting ?? {}) },
             };
             return { ok: true, config: window.__config };
           }

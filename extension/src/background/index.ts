@@ -13,6 +13,9 @@ import type { AuditPort } from '../shared/audit-port';
 import { IDBAuditStore } from '../shared/idb-audit';
 import { appendEvent, emptyState, getConfig, getState, saveState, type PersistedState } from '../shared/storage';
 import type { CollectCardsResponse, ExtMessage } from '../shared/messages';
+import { flush as flushOutbox, submit as submitReport, type ReportingConfig } from '../shared/reporter';
+import { buildReport } from '../../../src/reporter/build';
+import type { ReportRunStatus } from '../../../src/reporter/schema';
 
 const store: AuditPort = new IDBAuditStore();
 const ALARM = 'xhs-step';
@@ -123,6 +126,8 @@ export async function step(): Promise<void> {
       await saveStepState(state);
       return;
     }
+    // 顺带补报 outbox 里积压的数据（失败不影响任务）
+    void flushReporting().catch(() => undefined);
 
     // 0) 页面状态检查：验证码/登录失效 → 暂停
     const { state: pageState } = await sendC<{ state: string }>(state, tab.id, { type: 'DETECT_STATE' });
@@ -225,6 +230,7 @@ export async function step(): Promise<void> {
         log(state, 'info', 'run', `已扫描 ${state.summary.cardsScanned} 张卡片，达到配置数量，任务结束`);
         await saveStepState(state);
         await store.finishRun(state.runId, state.summary);
+        await reportRun(state, config, 'finished');
         return;
       }
       const result = await sendC<CollectCardsResponse>(state, tab.id, { type: 'COLLECT_CARDS' });
@@ -264,6 +270,7 @@ export async function step(): Promise<void> {
       log(state, 'info', 'run', `已扫描 ${state.summary.cardsScanned} 张卡片，达到配置数量，任务结束`);
       await saveStepState(state);
       await store.finishRun(state.runId, state.summary);
+      await reportRun(state, config, 'finished');
       return;
     }
     await saveStepState(state);
@@ -507,6 +514,48 @@ async function executeBatchInDetail(state: PersistedState, config: Awaited<Retur
   await saveStepState(state);
 }
 
+function reportingConfig(config: AppConfig): ReportingConfig | null {
+  const { reporting } = config;
+  if (!reporting.endpoint || !reporting.token) return null;
+  return {
+    endpoint: reporting.endpoint,
+    token: reporting.token,
+    accountId: reporting.accountId,
+    accountLabel: reporting.accountLabel,
+    deviceName: reporting.deviceName,
+    timeoutMs: reporting.timeoutMs,
+  };
+}
+
+/** 把一次运行上报到管理后台；失败进 outbox，不影响任务本身 */
+async function reportRun(state: PersistedState, config: AppConfig, status: ReportRunStatus): Promise<void> {
+  const rc = reportingConfig(config);
+  if (!rc) return;
+  try {
+    const rows = (await store.listActionsByRun?.(state.runId)) ?? [];
+    const report = buildReport({
+      actionRows: rows,
+      summary: { ...state.summary, runId: state.runId, startedAt: state.startedAt, finishedAt: new Date().toISOString() },
+      status,
+      accountId: rc.accountId,
+      accountLabel: rc.accountLabel || null,
+      deviceName: rc.deviceName || null,
+      config: config as unknown as Record<string, unknown>,
+      client: { type: 'extension', version: chrome.runtime.getManifest?.().version ?? '0.1.0' },
+    });
+    const result = await submitReport(rc, report);
+    if (!result.ok) console.warn(`[report] 上报失败，已存入 outbox：${result.error}`);
+  } catch (err) {
+    console.warn(`[report] 上报过程出错：${(err as Error).message}`);
+  }
+}
+
+async function flushReporting(): Promise<void> {
+  const rc = reportingConfig(await getConfig());
+  if (!rc) return;
+  await flushOutbox(rc);
+}
+
 /** 在作者主页时优先处理待关注任务 */
 async function handlePendingFollow(state: PersistedState, tabId: number): Promise<boolean> {
   if (!state.pendingFollow) return false;
@@ -582,6 +631,7 @@ chrome.runtime.onMessage.addListener((msg: ExtMessage, _sender, sendResponse) =>
             },
             server: { ...config.server, ...(patch.server ?? {}) },
             dirs: { ...config.dirs, ...(patch.dirs ?? {}) },
+            reporting: { ...config.reporting, ...(patch.reporting ?? {}) },
           };
           const validated = ConfigSchema.parse(merged);
           await chrome.storage.local.set({ config: validated });
@@ -646,6 +696,7 @@ chrome.runtime.onMessage.addListener((msg: ExtMessage, _sender, sendResponse) =>
             state.queue = [];
             await saveState(state);
             await store.finishRun(state.runId, state.summary);
+            await reportRun(state, await getConfig(), 'stopped');
           }
           sendResponse({ ok: true });
           break;

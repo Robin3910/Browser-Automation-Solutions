@@ -14,7 +14,10 @@
   "host_permissions": [
     "https://www.xiaohongshu.com/*",
     "https://api.deepseek.com/*",
-    "https://api.openai.com/*"
+    "https://api.openai.com/*",
+    "http://43.134.65.106:3130/*",
+    "http://127.0.0.1:3130/*",
+    "https://admin.example.com/*"
   ],
   "background": {
     "service_worker": "background.js",

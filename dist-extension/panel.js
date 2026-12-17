@@ -4148,6 +4148,19 @@
       artifactsDir: external_exports.string().default("artifacts"),
       /** 保留最近 N 次任务的 trace/截图（方案 6） */
       keepRuns: external_exports.number().int().min(1).default(3)
+    }).default({}),
+    reporting: external_exports.object({
+      /** 管理后台地址；留空则不上报 */
+      endpoint: external_exports.string().default(""),
+      /** 上报 token（建议用环境变量传入） */
+      token: external_exports.string().default(""),
+      tokenEnv: external_exports.string().default("ADMIN_REPORT_TOKEN"),
+      accountId: external_exports.string().default("acc-01"),
+      accountLabel: external_exports.string().default(""),
+      deviceName: external_exports.string().default(""),
+      timeoutMs: external_exports.number().int().min(500).default(1e4),
+      /** outbox 文件（相对 dataDir） */
+      outboxFile: external_exports.string().default("report-outbox.json")
     }).default({})
   });
   var DEFAULT_CONFIG = ConfigSchema.parse({
@@ -4252,6 +4265,10 @@
     input("exclude").value = config.task.excludeKeywords.join("\uFF0C");
     input("model").value = config.ai.model;
     input("apiKey").value = config.ai.apiKey ?? "";
+    input("reportEndpoint").value = config.reporting.endpoint;
+    input("reportToken").value = config.reporting.token;
+    input("reportAccountId").value = config.reporting.accountId;
+    input("reportAccountLabel").value = config.reporting.accountLabel;
     input("draftMaxLength").value = String(config.ai.draftMaxLength);
     input("likeLimit").value = String(config.actions.like.dailyLimit);
     input("favoriteLimit").value = String(config.actions.favorite.dailyLimit);
@@ -4322,6 +4339,10 @@
     "autoComment",
     "enableVision",
     "draftMaxLength",
+    "reportEndpoint",
+    "reportToken",
+    "reportAccountId",
+    "reportAccountLabel",
     "likeLimit",
     "favoriteLimit",
     "followLimit",
@@ -4353,6 +4374,12 @@
           excludeKeywords: input("exclude").value.split(/[,，]/).map((s) => s.trim()).filter(Boolean)
         },
         ai: { model: input("model").value.trim() || "deepseek-v4-flash", apiKey: input("apiKey").value.trim(), autoComment: input("autoComment").checked, enableVision: input("enableVision").checked, draftMaxLength: clampLength(input("draftMaxLength").value, 20) },
+        reporting: {
+          endpoint: input("reportEndpoint").value.trim(),
+          token: input("reportToken").value.trim(),
+          accountId: input("reportAccountId").value.trim() || "acc-01",
+          accountLabel: input("reportAccountLabel").value.trim()
+        },
         thresholds: {
           like: clamp01(input("thresholdLike").value, 0.5),
           favorite: clamp01(input("thresholdFavorite").value, 0.7),
@@ -4390,6 +4417,10 @@
           input("thresholdFavorite").value = String(result.config.thresholds.favorite);
           input("thresholdFollow").value = String(result.config.thresholds.follow);
           input("thresholdDraftComment").value = String(result.config.thresholds.draftComment);
+          input("reportEndpoint").value = result.config.reporting.endpoint;
+          input("reportToken").value = result.config.reporting.token;
+          input("reportAccountId").value = result.config.reporting.accountId;
+          input("reportAccountLabel").value = result.config.reporting.accountLabel;
         }
       } else {
         $("saveHint").className = "muted err";

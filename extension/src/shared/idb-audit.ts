@@ -143,6 +143,15 @@ export class IDBAuditStore implements AuditPort {
     return all.reverse().slice(0, limit);
   }
 
+  /** 某次运行的动作明细（上报管理后台用） */
+  async listActionsByRun(runId: string, limit = 5000): Promise<Array<Record<string, unknown>>> {
+    const all = await txAll<Record<string, unknown>>('actions', (s) => s.getAll());
+    const rows = all.filter((r) => r.runId === runId);
+    // IndexedDB 按插入顺序返回；显式按时间排序更稳妥
+    rows.sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
+    return rows.slice(0, limit);
+  }
+
   /** 历史累计成功次数（跨任务）：like/favorite/follow/comment */
   async totalsByAction(): Promise<Record<string, number>> {
     const all = await txAll<Record<string, unknown>>('actions', (s) => s.getAll());

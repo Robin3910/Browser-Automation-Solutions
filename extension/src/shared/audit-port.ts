@@ -19,6 +19,8 @@ export interface AuditPort {
   listDrafts(status?: string): Promise<Array<Record<string, unknown>>>;
   setDraftStatus(id: number, status: 'used' | 'discarded'): Promise<void>;
   recentActions(limit?: number): Promise<Array<Record<string, unknown>>>;
+  /** 某次运行的动作明细（可选：上报管理后台用） */
+  listActionsByRun?(runId: string, limit?: number): Promise<Array<Record<string, unknown>>>;
   /** 历史累计成功次数（按动作），跨任务累计 */
   totalsByAction(): Promise<Record<string, number>>;
   recentRuns(limit?: number): Promise<Array<Record<string, unknown>>>;

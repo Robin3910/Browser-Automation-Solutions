@@ -230,6 +230,7 @@ extension/
 ### 数据、隐私与合规
 
 - 配置与 API 密钥存于 `chrome.storage.local`（仅本机）；审计在 IndexedDB；side panel 可导出脱敏 JSON
+- **数据上报（可选）**：设置抽屉里填「管理后台地址 / 上报 token / 账号」，任务结束（完成或停止）时把本次汇总与帖子级明细上报到管理后台；失败存入 `chrome.storage.local` 的 outbox，后续 alarm 自动补报。manifest 的 `host_permissions` 需包含后台域名。
 - 只读取当前小红书标签页的可见内容，不读取其他站点、Cookie 或历史
 - API 请求由 background 发起（规避页面 CSP/CORS），host_permissions 仅小红书域名与 AI API 域名
 - 出现验证码/登录失效/动作状态不确定时自动暂停；停止后丢弃待执行队列，不自动重试上一次点击
