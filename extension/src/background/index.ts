@@ -527,10 +527,13 @@ function reportingConfig(config: AppConfig): ReportingConfig | null {
   };
 }
 
-/** 把一次运行上报到管理后台；失败进 outbox，不影响任务本身 */
+/** 把一次运行上报到管理后台；失败进 outbox，不影响任务本身。全程写入运行日志。 */
 async function reportRun(state: PersistedState, config: AppConfig, status: ReportRunStatus): Promise<void> {
   const rc = reportingConfig(config);
-  if (!rc) return;
+  if (!rc) {
+    log(state, 'info', 'report', '未配置上报地址或 token，跳过数据上报');
+    return;
+  }
   try {
     const rows = (await store.listActionsByRun?.(state.runId)) ?? [];
     const report = buildReport({
@@ -543,11 +546,30 @@ async function reportRun(state: PersistedState, config: AppConfig, status: Repor
       config: config as unknown as Record<string, unknown>,
       client: { type: 'extension', version: chrome.runtime.getManifest?.().version ?? '0.1.0' },
     });
+    const counts = report.actionCounts;
+    const okCount = (c: { confirmed: number; already: number }) => c.confirmed + c.already;
+    const detail = [
+      `runId=${report.runId}`,
+      `状态=${report.status}`,
+      `账号=${report.account.accountId}`,
+      `明细 ${report.actions.length} 条`,
+      `点赞 ${okCount(counts.like)}（确认 ${counts.like.confirmed}/已存在 ${counts.like.already}/失败 ${counts.like.failed}）`,
+      `收藏 ${okCount(counts.favorite)}（确认 ${counts.favorite.confirmed}/已存在 ${counts.favorite.already}/失败 ${counts.favorite.failed}）`,
+      `关注 ${okCount(counts.follow)}（确认 ${counts.follow.confirmed}/已存在 ${counts.follow.already}/失败 ${counts.follow.failed}）`,
+      `评论草稿 ${counts.comment.drafted}/已发布 ${counts.comment.published}`,
+    ].join(' · ');
+    log(state, 'info', 'report', `准备上报到 ${rc.endpoint}：${detail}`);
     const result = await submitReport(rc, report);
-    if (!result.ok) console.warn(`[report] 上报失败，已存入 outbox：${result.error}`);
+    if (result.ok) {
+      log(state, 'info', 'report', `上报成功（HTTP ${result.status ?? 200}）：后台已记录 runId=${report.runId}`);
+    } else {
+      log(state, 'warn', 'report', `上报失败：${result.error ?? '未知错误'}；数据已存入本地 outbox，稍后自动补报`);
+    }
   } catch (err) {
-    console.warn(`[report] 上报过程出错：${(err as Error).message}`);
+    log(state, 'error', 'report', `上报过程出错（不影响任务结果）：${(err as Error).message}`);
   }
+  // reportRun 的日志随 state 一起持久化
+  await saveState(state);
 }
 
 async function flushReporting(): Promise<void> {

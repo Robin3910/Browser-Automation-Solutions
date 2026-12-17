@@ -5524,7 +5524,10 @@ var xhsExtBackground = (() => {
   }
   async function reportRun(state, config, status) {
     const rc = reportingConfig(config);
-    if (!rc) return;
+    if (!rc) {
+      log(state, "info", "report", "\u672A\u914D\u7F6E\u4E0A\u62A5\u5730\u5740\u6216 token\uFF0C\u8DF3\u8FC7\u6570\u636E\u4E0A\u62A5");
+      return;
+    }
     try {
       const rows = await store.listActionsByRun?.(state.runId) ?? [];
       const report = buildReport({
@@ -5537,11 +5540,29 @@ var xhsExtBackground = (() => {
         config,
         client: { type: "extension", version: chrome.runtime.getManifest?.().version ?? "0.1.0" }
       });
+      const counts = report.actionCounts;
+      const okCount = (c) => c.confirmed + c.already;
+      const detail = [
+        `runId=${report.runId}`,
+        `\u72B6\u6001=${report.status}`,
+        `\u8D26\u53F7=${report.account.accountId}`,
+        `\u660E\u7EC6 ${report.actions.length} \u6761`,
+        `\u70B9\u8D5E ${okCount(counts.like)}\uFF08\u786E\u8BA4 ${counts.like.confirmed}/\u5DF2\u5B58\u5728 ${counts.like.already}/\u5931\u8D25 ${counts.like.failed}\uFF09`,
+        `\u6536\u85CF ${okCount(counts.favorite)}\uFF08\u786E\u8BA4 ${counts.favorite.confirmed}/\u5DF2\u5B58\u5728 ${counts.favorite.already}/\u5931\u8D25 ${counts.favorite.failed}\uFF09`,
+        `\u5173\u6CE8 ${okCount(counts.follow)}\uFF08\u786E\u8BA4 ${counts.follow.confirmed}/\u5DF2\u5B58\u5728 ${counts.follow.already}/\u5931\u8D25 ${counts.follow.failed}\uFF09`,
+        `\u8BC4\u8BBA\u8349\u7A3F ${counts.comment.drafted}/\u5DF2\u53D1\u5E03 ${counts.comment.published}`
+      ].join(" \xB7 ");
+      log(state, "info", "report", `\u51C6\u5907\u4E0A\u62A5\u5230 ${rc.endpoint}\uFF1A${detail}`);
       const result = await submit(rc, report);
-      if (!result.ok) console.warn(`[report] \u4E0A\u62A5\u5931\u8D25\uFF0C\u5DF2\u5B58\u5165 outbox\uFF1A${result.error}`);
+      if (result.ok) {
+        log(state, "info", "report", `\u4E0A\u62A5\u6210\u529F\uFF08HTTP ${result.status ?? 200}\uFF09\uFF1A\u540E\u53F0\u5DF2\u8BB0\u5F55 runId=${report.runId}`);
+      } else {
+        log(state, "warn", "report", `\u4E0A\u62A5\u5931\u8D25\uFF1A${result.error ?? "\u672A\u77E5\u9519\u8BEF"}\uFF1B\u6570\u636E\u5DF2\u5B58\u5165\u672C\u5730 outbox\uFF0C\u7A0D\u540E\u81EA\u52A8\u8865\u62A5`);
+      }
     } catch (err) {
-      console.warn(`[report] \u4E0A\u62A5\u8FC7\u7A0B\u51FA\u9519\uFF1A${err.message}`);
+      log(state, "error", "report", `\u4E0A\u62A5\u8FC7\u7A0B\u51FA\u9519\uFF08\u4E0D\u5F71\u54CD\u4EFB\u52A1\u7ED3\u679C\uFF09\uFF1A${err.message}`);
     }
+    await saveState(state);
   }
   async function flushReporting() {
     const rc = reportingConfig(await getConfig());
