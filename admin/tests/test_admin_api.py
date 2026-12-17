@@ -173,6 +173,18 @@ def test_report_tolerates_bad_action_rows(client, admin_headers):
     assert "unknown" in hashes
 
 
+def test_create_account(client, admin_headers):
+    res = client.post("/api/v1/accounts", json={"id": "acc-03", "label": "账号C"}, headers=admin_headers)
+    assert res.status_code == 200, res.text
+    items = client.get("/api/v1/accounts", headers=admin_headers).json()["items"]
+    assert {"id": "acc-03", "label": "账号C"}.items() <= next(a for a in items if a["id"] == "acc-03").items()
+
+    # 缺 ID 拒绝；上报 token 无权新增
+    assert client.post("/api/v1/accounts", json={"label": "无 ID"}, headers=admin_headers).status_code == 422
+    agent = {"Authorization": f"Bearer {AGENT_TOKEN}"}
+    assert client.post("/api/v1/accounts", json={"id": "acc-04"}, headers=agent).status_code == 401
+
+
 def test_admin_token_cannot_report(client, admin_headers):
     res = client.post("/api/v1/reports", json=report(), headers=admin_headers)
     assert res.status_code == 401

@@ -211,6 +211,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def accounts(token=Depends(auth.any_role)):
         return {"items": db.list_accounts()}
 
+    @app.post("/api/v1/accounts")
+    async def create_account(request: Request, _=Depends(auth.admin)):
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=422, detail="请求体必须是 JSON 对象")
+        account_id = str(body.get("id", "")).strip()
+        label = str(body.get("label", "")).strip() or account_id
+        if not account_id or len(account_id) > 80:
+            raise HTTPException(status_code=422, detail="账号 ID 必填且不超过 80 字符")
+        if len(label) > 120:
+            raise HTTPException(status_code=422, detail="账号名称不超过 120 字符")
+        db.ensure_account(account_id, label)
+        return {"ok": True, "id": account_id, "label": label}
+
     @app.get("/api/v1/export.csv")
     def export_csv(
         account: str | None = None,

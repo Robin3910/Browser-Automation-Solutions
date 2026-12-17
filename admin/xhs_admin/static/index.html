@@ -168,12 +168,19 @@
   <section id="tab-accounts" class="hidden">
     <div class="card">
       <h2>账号</h2>
+      <div class="filters">
+        <input id="accNewId" placeholder="账号 ID，如 acc-02" />
+        <input id="accNewLabel" placeholder="账号名称，如 GTC2号" />
+        <button id="accAdd">新增账号</button>
+        <span id="accHint" class="muted"></span>
+      </div>
       <table>
         <thead><tr><th>账号 ID</th><th>名称</th><th>平台</th><th class="num">任务数</th><th>最近运行</th></tr></thead>
         <tbody id="accountRows"></tbody>
       </table>
       <div class="muted" style="margin-top:10px">
         上报 token 与账号绑定：一个账号可配置多个执行端 token，泄露时单独吊销即可。
+        新增账号后，在浏览器插件「设置 → 数据上报」里选择该账号即可。
       </div>
     </div>
   </section>
@@ -252,6 +259,33 @@ async function loadAccounts(selects) {
     <td>${esc(a.id)}</td><td>${esc(a.label)}</td><td>${esc(a.platform)}</td>
     <td class="num">${a.run_count}</td><td>${fmtTime(a.last_run_at)}</td></tr>`).join('');
 }
+
+$('accAdd').onclick = async () => {
+  const id = $('accNewId').value.trim();
+  const label = $('accNewLabel').value.trim();
+  const hint = $('accHint');
+  if (!id) { hint.textContent = '请先填写账号 ID'; return; }
+  hint.textContent = '创建中…';
+  try {
+    const res = await fetch('/api/v1/accounts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id, label }),
+    });
+    if (res.status === 401) { location.href = '/login'; return; }
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(typeof data.detail === 'string' ? data.detail : `HTTP ${res.status}`);
+    }
+    $('accNewId').value = '';
+    $('accNewLabel').value = '';
+    hint.textContent = '✓ 已新增';
+    await loadAccounts([]);
+    await loadAccounts([$('ovAccount'), $('runAccount'), $('actAccount')]);
+  } catch (err) {
+    hint.textContent = `✗ ${err.message}`;
+  }
+};
 
 // ---------- 总览 ----------
 const ACTION_META = [
