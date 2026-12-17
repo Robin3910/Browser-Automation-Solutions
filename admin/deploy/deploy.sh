@@ -16,6 +16,16 @@ ROOT=/root/xhs-admin
 REPO=$ROOT/repo
 APP=$ROOT/app
 BRANCH=main
+
+# 脚本会 git reset --hard 覆盖自身；先复制到临时文件再执行，避免读到半新半旧的内容
+SELF=$(readlink -f "$0")
+case "$SELF" in
+  "$REPO"/*)
+    cp "$SELF" /tmp/xhs-admin-deploy.sh
+    exec bash /tmp/xhs-admin-deploy.sh "$@"
+    ;;
+esac
+
 cd "$REPO"
 
 if [ "${1:-}" != "--no-pull" ]; then
