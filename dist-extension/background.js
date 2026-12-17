@@ -5033,23 +5033,28 @@ var xhsExtBackground = (() => {
     const { summary, config } = options;
     const actions = options.actionRows ?? (options.store ? options.store.listActionsByRun(summary.runId, options.maxActions ?? 5e3) : []);
     const actionCounts = emptyActionCounts();
-    const events = actions.map((row) => {
-      const action = String(row.action);
-      const outcome = String(row.outcome);
+    const events = [];
+    for (const row of actions) {
+      const action = String(row.action ?? "");
+      const outcome = String(row.outcome ?? "");
+      const postHash = String(row.text_hash ?? row.textHash ?? row.postHash ?? "").trim();
+      const createdAt = String(row.created_at ?? row.createdAt ?? "").trim();
+      if (!postHash || postHash === "undefined" || !createdAt || createdAt === "undefined") continue;
       if (action === "comment") {
         if (outcome === "confirmed" || outcome === "already") actionCounts.comment.published += 1;
       } else if (action in actionCounts) {
         const bucket = actionCounts[action];
         if (outcome in bucket) bucket[outcome] += 1;
       }
-      return {
-        postHash: String(row.text_hash),
+      const failureReason = row.failure_reason ?? row.failureReason;
+      events.push({
+        postHash,
         action,
         outcome,
-        createdAt: String(row.created_at),
-        failureReason: row.failure_reason ?? null
-      };
-    });
+        createdAt,
+        failureReason: failureReason == null ? null : String(failureReason)
+      });
+    }
     return {
       schemaVersion: REPORT_SCHEMA_VERSION,
       runId: summary.runId,

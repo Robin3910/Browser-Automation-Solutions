@@ -130,6 +130,30 @@ test.describe('Reporter', () => {
     store.close();
   });
 
+  test('buildReport 兼容扩展 camelCase 行并跳过坏行', () => {
+    const report = buildReport({
+      actionRows: [
+        { textHash: 'h1', action: 'like', outcome: 'confirmed', createdAt: '2026-12-16T08:00:01.000Z' },
+        { textHash: 'h2', action: 'favorite', outcome: 'already', createdAt: '2026-12-16T08:00:02.000Z', failureReason: null },
+        { postHash: 'h3', action: 'follow', outcome: 'failed', createdAt: '2026-12-16T08:00:03.000Z' },
+        { action: 'like', outcome: 'confirmed' },
+        { textHash: 'h4', action: 'like', outcome: 'confirmed', createdAt: undefined },
+      ],
+      summary: summary(),
+      status: 'finished',
+      accountId: 'acc-ext',
+      config: {},
+      client: { type: 'extension', version: '0.1.0' },
+    });
+
+    expect(report.actions).toHaveLength(3);
+    expect(report.actions.map((a) => a.postHash)).toEqual(['h1', 'h2', 'h3']);
+    expect(report.actions.every((a) => a.createdAt && a.createdAt !== 'undefined')).toBe(true);
+    expect(report.actionCounts.like.confirmed).toBe(1);
+    expect(report.actionCounts.favorite.already).toBe(1);
+    expect(report.actionCounts.follow.failed).toBe(1);
+  });
+
   test('Outbox 持久化并支持失败退避与出队', () => {
     const dir = tmpDir('xhs-outbox-');
     const outbox = new Outbox(path.join(dir, 'outbox.json'));

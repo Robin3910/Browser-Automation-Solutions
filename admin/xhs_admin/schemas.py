@@ -121,7 +121,12 @@ class RunReport(BaseModel):
     @field_validator("actions")
     @classmethod
     def _check_actions(cls, actions: list[ActionEvent]) -> list[ActionEvent]:
+        # 容错：坏行（缺字段/时间为 undefined）不整包拒绝，而是清洗后保留
+        cleaned: list[ActionEvent] = []
         for event in actions:
             if event.createdAt is not None and not _ISO_RE.match(event.createdAt):
-                raise ValueError(f"动作时间必须是 ISO 8601: {event.createdAt}")
-        return actions
+                event.createdAt = None
+            if not event.postHash.strip() or event.postHash.strip() == "undefined":
+                event.postHash = "unknown"
+            cleaned.append(event)
+        return cleaned

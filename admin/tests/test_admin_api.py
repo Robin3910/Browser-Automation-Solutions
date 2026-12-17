@@ -152,6 +152,24 @@ def test_report_validation(client):
     assert client.post("/api/v1/reports", json=bad_time, headers=headers).status_code == 422
 
 
+def test_report_tolerates_bad_action_rows(client, admin_headers):
+    headers = {"Authorization": f"Bearer {AGENT_TOKEN}"}
+    dirty = report(run_id="run-dirty", actions=[
+        {"postHash": "h1", "action": "like", "outcome": "confirmed", "createdAt": "undefined"},
+        {"postHash": "undefined", "action": "favorite", "outcome": "already", "createdAt": None},
+        {"postHash": "h3", "action": "follow", "outcome": "confirmed", "createdAt": "2026-12-16T08:03:00Z"},
+    ])
+    res = client.post("/api/v1/reports", json=dirty, headers=headers)
+    assert res.status_code == 200, res.text
+
+    detail = client.get("/api/v1/actions?runId=run-dirty", headers=admin_headers).json()
+    events = detail["items"] if isinstance(detail, dict) else detail
+    assert len(events) == 3
+    hashes = [e["post_hash"] for e in events]
+    assert "undefined" not in hashes
+    assert "unknown" in hashes
+
+
 def test_admin_token_cannot_report(client, admin_headers):
     res = client.post("/api/v1/reports", json=report(), headers=admin_headers)
     assert res.status_code == 401

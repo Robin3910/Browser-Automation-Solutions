@@ -7,6 +7,7 @@ import type { RunSummary } from '../types';
 import {
   emptyActionCounts,
   REPORT_SCHEMA_VERSION,
+  type ReportActionEvent,
   type ReportClientType,
   type ReportRunStatus,
   type RunReport,
@@ -84,23 +85,30 @@ export function buildReport(options: BuildReportOptions): RunReport {
     ?? (options.store ? options.store.listActionsByRun(summary.runId, options.maxActions ?? 5000) : []);
 
   const actionCounts = emptyActionCounts();
-  const events = actions.map((row) => {
-    const action = String(row.action);
-    const outcome = String(row.outcome);
+  const events: ReportActionEvent[] = [];
+  for (const row of actions) {
+    const action = String(row.action ?? '');
+    const outcome = String(row.outcome ?? '');
+    // 兼容两种行结构：Node 审计库（snake_case）与扩展 IndexedDB（camelCase）
+    const postHash = String(row.text_hash ?? row.textHash ?? row.postHash ?? '').trim();
+    const createdAt = String(row.created_at ?? row.createdAt ?? '').trim();
+    // 跳过缺字段的坏行，避免整包被后台 422 拒绝
+    if (!postHash || postHash === 'undefined' || !createdAt || createdAt === 'undefined') continue;
     if (action === 'comment') {
       if (outcome === 'confirmed' || outcome === 'already') actionCounts.comment.published += 1;
     } else if (action in actionCounts) {
       const bucket = actionCounts[action as 'like' | 'favorite' | 'follow'];
       if (outcome in bucket) bucket[outcome as keyof typeof bucket] += 1;
     }
-    return {
-      postHash: String(row.text_hash),
+    const failureReason = row.failure_reason ?? row.failureReason;
+    events.push({
+      postHash,
       action,
       outcome,
-      createdAt: String(row.created_at),
-      failureReason: (row.failure_reason as string | null) ?? null,
-    };
-  });
+      createdAt,
+      failureReason: failureReason == null ? null : String(failureReason),
+    });
+  }
 
   return {
     schemaVersion: REPORT_SCHEMA_VERSION,
