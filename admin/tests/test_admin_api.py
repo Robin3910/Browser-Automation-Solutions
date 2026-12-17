@@ -193,9 +193,21 @@ def test_login_flow_sets_cookie(client):
     res = client.post("/login", data={"token": ADMIN_TOKEN}, follow_redirects=False)
     assert res.status_code == 303
     assert "xhs_admin_session" in res.cookies or "set-cookie" in res.headers
+    # 明文 HTTP 下不能带 Secure，否则浏览器丢弃 cookie 导致登录不上
+    assert "secure" not in res.headers.get("set-cookie", "").lower()
     page = client.get("/")
     assert page.status_code == 200
     assert "互动数据管理后台" in page.text
+
+
+def test_login_over_https_marks_cookie_secure(client):
+    res = client.post(
+        "/login",
+        data={"token": ADMIN_TOKEN},
+        headers={"X-Forwarded-Proto": "https"},
+        follow_redirects=False,
+    )
+    assert "secure" in res.headers.get("set-cookie", "").lower()
 
 
 def test_login_rejects_agent_token(client):

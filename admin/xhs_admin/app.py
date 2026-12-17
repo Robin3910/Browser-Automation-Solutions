@@ -239,12 +239,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if row is None or row["role"] != "admin":
             return RedirectResponse("/login?error=1", status_code=303)
         response = RedirectResponse("/", status_code=303)
+        # Secure 标记只在 HTTPS 下加：http 页面浏览器会丢弃 Secure cookie，导致登录不上。
+        # 判断依据是请求协议（反向代理后看 X-Forwarded-Proto），上 https 后自动生效。
+        forwarded_proto = request.headers.get("x-forwarded-proto", "")
+        is_https = forwarded_proto == "https" or request.url.scheme == "https"
         response.set_cookie(
             COOKIE_NAME,
             hash_token(token),
             httponly=True,
             samesite="strict",
-            secure=os.environ.get("ADMIN_INSECURE_COOKIE", "") != "1",
+            secure=is_https,
             max_age=7 * 24 * 3600,
         )
         return response
