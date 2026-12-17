@@ -32,20 +32,21 @@ ln -sfn "$REPO/admin" "$APP.tmp"
 mv -T "$APP.tmp" "$APP"
 
 cd "$APP"
+COMPOSE=(docker compose --env-file "$ROOT/env" -f deploy/docker-compose.server.yml)
 # ADMIN_* 变量来自 env 文件；compose 只含 admin 服务（nginx 负责对外）
-docker compose --env-file "$ROOT/env" -f docker-compose.server.yml up -d --build
+"${COMPOSE[@]}" up -d --build
 
 echo "==> 等待健康检查"
 for i in $(seq 1 30); do
-  if docker compose --env-file "$ROOT/env" -f docker-compose.server.yml exec -T admin \
+  if "${COMPOSE[@]}" exec -T admin \
       python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:3130/healthz', timeout=2).status==200 else 1)" 2>/dev/null; then
     echo "==> 部署成功: http://127.0.0.1:3130/healthz"
-    docker compose --env-file "$ROOT/env" -f docker-compose.server.yml ps
+    "${COMPOSE[@]}" ps
     exit 0
   fi
   sleep 2
 done
 
 echo "!! 健康检查超时，最近日志："
-docker compose --env-file "$ROOT/env" -f docker-compose.server.yml logs --tail=50 admin
+"${COMPOSE[@]}" logs --tail=50 admin
 exit 1
