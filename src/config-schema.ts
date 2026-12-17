@@ -23,10 +23,7 @@ const ActionSwitchSchema = z.object({
 export const ConfigSchema = z.object({
   browser: z
     .object({
-      /** launch = Playwright 持久化 profile；cdp = 接入已开放调试端口的浏览器 */
-      mode: z.enum(['launch', 'cdp']).default('launch'),
       userDataDir: z.string().default('.profile'),
-      cdpUrl: z.string().default('http://127.0.0.1:9222'),
       headless: z.boolean().default(false),
     })
     .default({}),
@@ -151,7 +148,7 @@ export const DEFAULT_CONFIG: AppConfig = ConfigSchema.parse({
 export function configTemplate(): string {
   return JSON.stringify(
     {
-      browser: { mode: 'launch', userDataDir: '.profile', cdpUrl: 'http://127.0.0.1:9222', headless: false },
+      browser: { userDataDir: '.profile', headless: false },
       task: {
         stage: 3,
         interestTopics: ['AI 工具', '效率工具', '读书笔记'],

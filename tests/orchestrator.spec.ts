@@ -51,7 +51,7 @@ async function runOrchestrator(opts: {
 }): Promise<{ summary: Awaited<ReturnType<Orchestrator['run']>>; store: AuditStore; browser: Browser }> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xhs-e2e-'));
   const config: AppConfig = ConfigSchema.parse({
-    browser: { mode: 'launch', userDataDir: path.join(dir, 'profile'), headless: true },
+    browser: { userDataDir: path.join(dir, 'profile'), headless: true },
     task: {
       stage: opts.stage,
       interestTopics: ['AI 工具'],

@@ -4,39 +4,14 @@
 
 | 版本 | 目录 | 方案文档 | 运行方式 |
 |---|---|---|---|
-| Playwright/CDP 版 | `src/` | 《小红书AI互动助手技术方案_浏览器版.md》 | Node.js CLI + 本地 Web 控制台 |
+| Playwright 版 | `src/` | 《小红书AI互动助手技术方案_浏览器版.md》 | Node.js CLI + 本地 Web 控制台 |
 | 浏览器扩展版（MV3） | `extension/` → `dist-extension/` | 《小红书AI互动助手技术方案_浏览器扩展版.md》 | Chrome 加载已解压扩展 + side panel |
 
 > 设计原则：用户授权、单账号、低频、有上限、可随时停止。不含指纹伪装、多账号批量、验证码绕过等规避风控的机制。
 
-## 使用比特浏览器（BitBrowser）的 CDP
-
-比特浏览器不需要手动找端口：它在本机 `127.0.0.1:54345` 提供 Local API。窗口已打开时，可用 `/browser/ports` 拿到窗口 profile ID → 调试端口；未打开时用 `/browser/open` 启动窗口并直接返回端口。
-
-```bash
-# 查看已打开窗口的调试端口
-curl -X POST http://127.0.0.1:54345/browser/ports
-
-# 启动指定窗口（返回 data.http / data.ws）
-curl -X POST http://127.0.0.1:54345/browser/open -H "Content-Type: application/json" -d "{\"id\":\"你的窗口ID\",\"queue\":true}"
-
-# 用仓库脚本解析出 CDP URL
-$env:BITBROWSER_PROFILE_ID="你的窗口ID"
-node scripts/bitbrowser-cdp-url.cjs
-```
-
-把输出的 `http://127.0.0.1:<端口>` 填入 `config.json` 的 `browser.cdpUrl`，并设置 `browser.mode = "cdp"`。随后用 `npm run dev -- serve` 打开本地控制台，或执行只读冒烟：
-
-```bash
-npx tsx scripts/cdp-readonly-run.ts
-npx tsx scripts/cdp-stage1-smoke.ts
-```
-
-只读脚本只读取当前小红书页面的可见卡片，不点击互动；两个脚本结束时都只断开 Playwright 的 CDP 连接，不会关闭比特浏览器窗口。
-
 ---
 
-## 一、Playwright/CDP 版（原有实现，保留不变）
+## 一、Playwright 版（原有实现，保留不变）
 
 读取信息流卡片 → 调用大模型判定 → 本地策略引擎裁决 → 受控执行点赞/收藏/关注 → 全程审计。
 
@@ -104,7 +79,7 @@ src/
 ├── orchestrator.ts       任务协调器：采集 → 去重 → 预筛 → AI → 策略 → 动作 → 审计
 ├── server.ts             本地 Web 控制台（零框架）
 └── browser/
-    ├── connector.ts      持久化上下文 / CDP 接入
+    ├── connector.ts      持久化上下文接入浏览器
     ├── login.ts          首次手动登录流程
     ├── selectors.ts      多候选语义选择器（aria-label/文本/结构）
     ├── state.ts          页面状态机观测：feed/detail/author_page/captcha/login
@@ -122,11 +97,9 @@ src/
 
 ## 浏览器接入方式
 
-- `browser.mode = "launch"`（默认）：Playwright 持久化上下文，profile 在 `browser.userDataDir`（默认 `.profile/`）。
-- `browser.mode = "cdp"`：接入已开放调试端口的浏览器，如
-  `chrome.exe --remote-debugging-port=9222 --user-data-dir=<专用目录>`，配置 `browser.cdpUrl`。
+Playwright 以持久化上下文启动浏览器，profile 在 `browser.userDataDir`（默认 `.profile/`）。
 
-仅使用调试端口与用户数据目录等必要参数，不添加任何指纹伪装参数。
+仅使用用户数据目录等必要参数，不添加任何指纹伪装参数。
 
 ## 配置要点（config.json）
 

@@ -13,27 +13,11 @@ export interface BrowserSession {
 }
 
 /**
- * 浏览器接入（方案 5.1）：
- * - launch: Playwright 持久化上下文，专属 profile，用户首次手动登录一次
- * - cdp:    通过 connectOverCDP 接入已开放调试端口的浏览器
+ * 浏览器接入（方案 5.1）：Playwright 持久化上下文，专属 profile，用户首次手动登录一次。
  * 启动参数只保留必要项，不添加任何指纹伪装参数。
  */
 export async function openBrowser(config: AppConfig): Promise<BrowserSession> {
-  const { mode, userDataDir, cdpUrl, headless } = config.browser;
-
-  if (mode === 'cdp') {
-    const browser = await chromium.connectOverCDP(cdpUrl, { timeout: 15_000 });
-    const context = browser.contexts()[0] ?? (await browser.newContext());
-    const page = context.pages()[0] ?? (await context.newPage());
-    return {
-      context,
-      page,
-      close: async () => {
-        // 只断开 CDP 连接，不关闭用户浏览器
-        await browser.close();
-      },
-    };
-  }
+  const { userDataDir, headless } = config.browser;
 
   const resolvedDir = path.resolve(userDataDir);
   fs.mkdirSync(resolvedDir, { recursive: true });

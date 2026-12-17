@@ -11,7 +11,7 @@
 - 达到目标后任务状态置为 `finished`，写入审计统计。
 
 ## 方案取舍
-- 保留字段名 `maxCardsPerSession`，只改语义和 UI 文案：兼容已有 `config.json` 与 CDP 脚本，改动最小。
+- 保留字段名 `maxCardsPerSession`，只改语义和 UI 文案：兼容已有 `config.json`，改动最小。
 - 另一种方案是改字段名并做迁移：更清晰，但要同步更新配置、脚本和文档，收益不足以覆盖改动量。
 
 ## 约束与非目标

@@ -7,7 +7,7 @@ const panelBundle = path.resolve(__dirname, '..', 'dist-extension', 'panel.js');
 
 function fullConfig(maxCards = 100) {
   return {
-    browser: { mode: 'launch', userDataDir: '.profile', cdpUrl: 'http://127.0.0.1:9222', headless: false },
+    browser: { userDataDir: '.profile', headless: false },
     task: {
       stage: 1, interestTopics: ['大黄', 'EA', '黄金', '外汇'], excludeKeywords: [],
       maxCardsPerSession: 30, scrollPauseMs: 2500, actionPauseMs: 3000,

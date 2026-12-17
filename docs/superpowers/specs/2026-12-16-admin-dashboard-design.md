@@ -37,7 +37,7 @@
   "runId": "run-1765890000000",
   "client": { "type": "node", "version": "0.1.0" },
   "account": { "platform": "xhs", "accountId": "acc-01", "label": "账号A" },
-  "device": { "name": "本机-比特浏览器窗口1" },
+  "device": { "name": "本机-窗口1" },
   "stage": 3,
   "status": "finished",
   "startedAt": "2026-12-16T08:00:00.000Z",
