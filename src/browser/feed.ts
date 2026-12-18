@@ -36,6 +36,9 @@ export async function parseCard(card: Locator, index: number): Promise<FeedCard 
 
   const linkLoc = await firstInside(card, SEL.cardLink);
   const noteHref = await attrOf(linkLoc, 'href');
+  const noteId = (noteHref?.match(/\/(?:explore|discovery\/item)\/([0-9a-zA-Z]+)/)?.[1])
+    ?? (await attrOf(card, 'data-note-id'))
+    ?? null;
 
   const authorLinkLoc = await firstInside(card, SEL.cardAuthorLink);
   const authorHref = await attrOf(authorLinkLoc, 'href');
@@ -56,6 +59,7 @@ export async function parseCard(card: Locator, index: number): Promise<FeedCard 
   return {
     index,
     noteHref,
+    noteId,
     title: truncate(title, 120),
     excerpt: truncate(excerpt, 400),
     authorName: truncate(authorName, 40),

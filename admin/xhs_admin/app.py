@@ -16,6 +16,7 @@ from .config import Settings
 from .db import Database, hash_token
 from .schemas import RunReport, utc_now_iso
 from .lead_schemas import LeadReport
+from .post_schemas import PostCheckRequest, PostInteractionReport
 
 COOKIE_NAME = "xhs_admin_session"
 STATIC_DIR = Path(__file__).parent / "static"
@@ -147,6 +148,57 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 status_code=422, detail=err.errors(include_url=False, include_context=False)
             ) from err
         return db.record_lead_report(report, payload_size=len(raw))
+
+    # ---------- 帖子互动记录（跨任务去重） ----------
+
+    @app.post("/api/v1/posts/interactions")
+    async def post_interactions(request: Request, token=Depends(auth.agent)):
+        raw = await request.body()
+        try:
+            report = PostInteractionReport.model_validate_json(raw)
+        except ValidationError as err:
+            raise HTTPException(
+                status_code=422, detail=err.errors(include_url=False, include_context=False)
+            ) from err
+        # 上报 token 不绑定账号：优先请求体里的 accountId（扩展按当前账号上报）
+        account_id = report.accountId or token["account_id"]
+        if not account_id:
+            raise HTTPException(status_code=422, detail="缺少 accountId")
+        return db.record_post_interactions(account_id, report.items, payload_size=len(raw))
+
+    @app.post("/api/v1/posts/check")
+    async def check_posts(request: Request, token=Depends(auth.agent)):
+        try:
+            body = PostCheckRequest.model_validate(await request.json())
+        except ValidationError as err:
+            raise HTTPException(
+                status_code=422, detail=err.errors(include_url=False, include_context=False)
+            ) from err
+        account_id = body.accountId or token["account_id"]
+        if not account_id:
+            raise HTTPException(status_code=422, detail="缺少 accountId")
+        return db.check_post_interactions(account_id, body.postKeys)
+
+    @app.get("/api/v1/posts")
+    def list_posts(
+        account: str | None = None,
+        q: str | None = None,
+        dateFrom: str | None = None,
+        dateTo: str | None = None,
+        page: int = 1,
+        pageSize: int = Query(default=50, ge=1, le=200),
+        _=Depends(auth.admin),
+    ):
+        return db.list_post_interactions(
+            account=account, q=q, date_from=dateFrom, date_to=dateTo, page=page, page_size=pageSize
+        )
+
+    @app.delete("/api/v1/posts/{post_key}")
+    def delete_post(post_key: str, account: str | None = None, _=Depends(auth.admin)):
+        deleted = db.delete_post_interaction(post_key, account_id=account)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="互动记录不存在")
+        return {"ok": True, "deleted": deleted}
 
     # ---------- 查询 ----------
 

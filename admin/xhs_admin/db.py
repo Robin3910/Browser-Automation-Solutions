@@ -147,6 +147,27 @@ MIGRATIONS: list[str] = [
       summary_json TEXT NOT NULL
     );
     """,
+    # ---- 帖子互动记录（跨任务去重） ----
+    """
+    CREATE TABLE IF NOT EXISTS post_interaction (
+      id            INTEGER PRIMARY KEY AUTOINCREMENT,
+      account_id    TEXT NOT NULL,
+      platform      TEXT NOT NULL DEFAULT 'xhs',
+      post_key      TEXT NOT NULL,
+      note_id       TEXT,
+      title         TEXT NOT NULL DEFAULT '',
+      author_name   TEXT NOT NULL DEFAULT '',
+      note_href     TEXT,
+      actions_json  TEXT NOT NULL DEFAULT '{}',
+      first_run_id  TEXT,
+      last_run_id   TEXT,
+      first_done_at TEXT NOT NULL,
+      last_done_at  TEXT NOT NULL,
+      UNIQUE(account_id, platform, post_key)
+    );
+    CREATE INDEX IF NOT EXISTS idx_post_interaction_key ON post_interaction(platform, post_key);
+    CREATE INDEX IF NOT EXISTS idx_post_interaction_account_done ON post_interaction(account_id, last_done_at);
+    """,
 ]
 
 
@@ -751,6 +772,136 @@ class Database:
             "SELECT decision, COUNT(*) AS n FROM lead GROUP BY decision"
         ).fetchall()
         return {**dict(row), "byDecision": {r["decision"]: r["n"] for r in by_decision}}
+
+    # ---------- 帖子互动记录（跨任务去重） ----------
+
+    def record_post_interactions(
+        self, account_id: str, items: list, run_id: str | None = None, payload_size: int = 0
+    ) -> dict[str, Any]:
+        """幂等写入：按 (account_id, platform, post_key) upsert，actions 取并集。"""
+        self.ensure_account(account_id)
+        received_at = utc_now_iso()
+        stored = 0
+        with self.transaction() as conn:
+            for item in items:
+                done_at = parse_iso(item.doneAt).isoformat() if item.doneAt else received_at
+                row = conn.execute(
+                    "SELECT id, actions_json FROM post_interaction "
+                    "WHERE account_id = ? AND platform = 'xhs' AND post_key = ?",
+                    (account_id, item.postKey),
+                ).fetchone()
+                if row is None:
+                    conn.execute(
+                        """
+                        INSERT INTO post_interaction (account_id, platform, post_key, note_id, title,
+                                                      author_name, note_href, actions_json, first_run_id,
+                                                      last_run_id, first_done_at, last_done_at)
+                        VALUES (?, 'xhs', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            account_id, item.postKey, item.noteId, item.title, item.authorName,
+                            item.noteHref, __import__("json").dumps(item.actions, ensure_ascii=False),
+                            run_id, run_id, done_at, done_at,
+                        ),
+                    )
+                else:
+                    old = __import__("json").loads(row["actions_json"] or "{}")
+                    merged = {**old, **item.actions}
+                    conn.execute(
+                        """
+                        UPDATE post_interaction SET
+                          actions_json = ?, last_done_at = MAX(last_done_at, ?),
+                          note_id = COALESCE(?, note_id), title = CASE WHEN ? <> '' THEN ? ELSE title END,
+                          author_name = CASE WHEN ? <> '' THEN ? ELSE author_name END,
+                          note_href = COALESCE(?, note_href), last_run_id = COALESCE(?, last_run_id)
+                        WHERE id = ?
+                        """,
+                        (
+                            __import__("json").dumps(merged, ensure_ascii=False), done_at,
+                            item.noteId, item.title, item.title,
+                            item.authorName, item.authorName,
+                            item.noteHref, run_id, row["id"],
+                        ),
+                    )
+                stored += 1
+            conn.execute(
+                "INSERT INTO ingest_log (run_id, received_at, payload_size, result) VALUES (?, ?, ?, ?)",
+                (run_id, received_at, payload_size, "post_interactions"),
+            )
+        return {"ok": True, "stored": stored}
+
+    def check_post_interactions(self, account_id: str, post_keys: list[str]) -> dict[str, Any]:
+        """返回给定 postKey 中已互动过的帖子及其动作。"""
+        if not post_keys:
+            return {"done": {}}
+        placeholders = ",".join("?" for _ in post_keys)
+        rows = self.conn.execute(
+            f"SELECT post_key, actions_json, last_done_at FROM post_interaction "
+            f"WHERE account_id = ? AND platform = 'xhs' AND post_key IN ({placeholders})",
+            [account_id, *post_keys],
+        ).fetchall()
+        return {
+            "done": {
+                r["post_key"]: {
+                    "actions": __import__("json").loads(r["actions_json"] or "{}"),
+                    "lastDoneAt": r["last_done_at"],
+                }
+                for r in rows
+            }
+        }
+
+    def list_post_interactions(
+        self,
+        *,
+        account: str | None = None,
+        q: str | None = None,
+        date_from: str | None = None,
+        date_to: str | None = None,
+        page: int = 1,
+        page_size: int = 50,
+    ) -> dict[str, Any]:
+        where: list[str] = []
+        params: list[Any] = []
+        if account:
+            where.append("account_id = ?")
+            params.append(account)
+        if q:
+            where.append("(post_key = ? OR title LIKE ? OR author_name LIKE ?)")
+            params.extend([q, f"%{q}%", f"%{q}%"])
+        if date_from:
+            where.append("last_done_at >= ?")
+            params.append(parse_iso(date_from).isoformat())
+        if date_to:
+            where.append("last_done_at < ?")
+            params.append(parse_iso(date_to).isoformat())
+        clause = f"WHERE {' AND '.join(where)}" if where else ""
+        total = self.conn.execute(
+            f"SELECT COUNT(*) AS n FROM post_interaction {clause}", params
+        ).fetchone()["n"]
+        page = max(1, page)
+        page_size = min(200, max(1, page_size))
+        rows = self.conn.execute(
+            f"SELECT * FROM post_interaction {clause} ORDER BY last_done_at DESC LIMIT ? OFFSET ?",
+            [*params, page_size, (page - 1) * page_size],
+        ).fetchall()
+        items = []
+        for row in rows:
+            item = dict(row)
+            item["actions"] = __import__("json").loads(item.pop("actions_json") or "{}")
+            items.append(item)
+        return {"total": total, "page": page, "pageSize": page_size, "items": items}
+
+    def delete_post_interaction(self, post_key: str, account_id: str | None = None) -> int:
+        """人工解除记录（允许重新互动）；可按账号限定。"""
+        with self.transaction() as conn:
+            if account_id:
+                cursor = conn.execute(
+                    "DELETE FROM post_interaction WHERE post_key = ? AND account_id = ?",
+                    (post_key, account_id),
+                )
+            else:
+                cursor = conn.execute("DELETE FROM post_interaction WHERE post_key = ?", (post_key,))
+        return cursor.rowcount
 
     def prune(self, retention_days: int) -> dict[str, int]:
         from datetime import timedelta

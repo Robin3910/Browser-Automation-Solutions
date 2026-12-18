@@ -16,6 +16,25 @@ export function postTextHash(card: Pick<FeedCard, 'title' | 'excerpt' | 'authorN
   return crypto.createHash('sha256').update(normalized).digest('hex');
 }
 
+/** 从帖子链接中提取平台唯一 ID（/explore/<id> 或 /discovery/item/<id>） */
+export function noteIdFromHref(href: string | null | undefined): string | null {
+  if (!href) return null;
+  const match = href.match(/\/(?:explore|discovery\/item)\/([0-9a-zA-Z]+)/);
+  return match?.[1] ?? null;
+}
+
+/**
+ * 帖子全局唯一键：优先平台帖子 ID，取不到时退回内容哈希。
+ * 服务端跨任务去重、本地互动记录都用它作为主键。
+ */
+export function postKeyOf(
+  card: { noteHref?: string | null; noteId?: string | null },
+  textHash: string,
+): string {
+  const noteId = card.noteId ?? noteIdFromHref(card.noteHref);
+  return noteId ? `xhs:${noteId}` : `hash:${textHash}`;
+}
+
 export function nowIso(): string {
   return new Date().toISOString();
 }

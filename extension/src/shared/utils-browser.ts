@@ -18,6 +18,25 @@ export function nowIso(): string {
   return new Date().toISOString();
 }
 
+/** 从帖子链接中提取平台唯一 ID（/explore/<id> 或 /discovery/item/<id>） */
+export function noteIdFromHref(href: string | null | undefined): string | null {
+  if (!href) return null;
+  const match = href.match(/\/(?:explore|discovery\/item)\/([0-9a-zA-Z]+)/);
+  return match?.[1] ?? null;
+}
+
+/**
+ * 帖子全局唯一键：优先平台帖子 ID，取不到时退回内容哈希。
+ * 与 Node 版 src/utils.ts 逻辑一致。
+ */
+export function postKeyOf(
+  card: { noteHref?: string | null; noteId?: string | null },
+  textHash: string,
+): string {
+  const noteId = card.noteId ?? noteIdFromHref(card.noteHref);
+  return noteId ? `xhs:${noteId}` : `hash:${textHash}`;
+}
+
 export function truncate(text: string, max = 80): string {
   const oneLine = text.replace(/\s+/g, ' ').trim();
   return oneLine.length > max ? `${oneLine.slice(0, max)}…` : oneLine;

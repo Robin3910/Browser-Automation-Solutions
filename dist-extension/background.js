@@ -4194,6 +4194,15 @@ var xhsExtBackground = (() => {
       keepRuns: external_exports.number().int().min(1).default(3)
     }).default({}),
     leadMining: LeadMiningSchema,
+    /**
+     * 跨任务帖子去重：互动完成后记录帖子唯一 ID 并同步到管理后台，
+     * 后续任务遇到已互动过的帖子整帖跳过（服务器不可达时继续跑，只靠本地记录）。
+     */
+    dedup: external_exports.object({
+      enabled: external_exports.boolean().default(true),
+      /** 互动记录接口地址；留空则复用 reporting.endpoint */
+      endpoint: external_exports.string().default("")
+    }).default({}),
     reporting: external_exports.object({
       /** 管理后台地址；留空则不上报（扩展端会在 storage 里填入写死的默认值） */
       endpoint: external_exports.string().default(""),
@@ -4290,6 +4299,7 @@ var xhsExtBackground = (() => {
           timeoutMs: 1e4,
           outboxFile: "report-outbox.json"
         },
+        dedup: { enabled: true, endpoint: "" },
         notify: {
           enabled: true,
           webhookUrl: "",
@@ -4557,6 +4567,15 @@ var xhsExtBackground = (() => {
   function nowIso() {
     return (/* @__PURE__ */ new Date()).toISOString();
   }
+  function noteIdFromHref(href) {
+    if (!href) return null;
+    const match = href.match(/\/(?:explore|discovery\/item)\/([0-9a-zA-Z]+)/);
+    return match?.[1] ?? null;
+  }
+  function postKeyOf(card, textHash) {
+    const noteId = card.noteId ?? noteIdFromHref(card.noteHref);
+    return noteId ? `xhs:${noteId}` : `hash:${textHash}`;
+  }
   function truncate(text, max = 80) {
     const oneLine = text.replace(/\s+/g, " ").trim();
     return oneLine.length > max ? `${oneLine.slice(0, max)}\u2026` : oneLine;
@@ -4683,7 +4702,7 @@ var xhsExtBackground = (() => {
 
   // extension/src/shared/idb-audit.ts
   var DB_NAME = "xhs-ai-companion";
-  var DB_VERSION = 1;
+  var DB_VERSION = 2;
   function openDB() {
     return new Promise((resolve, reject) => {
       const req = indexedDB.open(DB_NAME, DB_VERSION);
@@ -4694,6 +4713,7 @@ var xhsExtBackground = (() => {
         if (!db.objectStoreNames.contains("actions")) db.createObjectStore("actions", { keyPath: "id", autoIncrement: true }).createIndex("hash", "textHash");
         if (!db.objectStoreNames.contains("runs")) db.createObjectStore("runs", { keyPath: "runId" });
         if (!db.objectStoreNames.contains("drafts")) db.createObjectStore("drafts", { keyPath: "id", autoIncrement: true });
+        if (!db.objectStoreNames.contains("post_interactions")) db.createObjectStore("post_interactions", { keyPath: "postKey" });
       };
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(req.error);
@@ -4702,9 +4722,9 @@ var xhsExtBackground = (() => {
   function tx(store3, mode, fn) {
     return openDB().then((db) => new Promise((resolve, reject) => {
       const transaction = db.transaction(store3, mode);
-      const request = fn(transaction.objectStore(store3));
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error);
+      const request2 = fn(transaction.objectStore(store3));
+      request2.onsuccess = () => resolve(request2.result);
+      request2.onerror = () => reject(request2.error);
       transaction.oncomplete = () => db.close();
     }));
   }
@@ -4849,14 +4869,107 @@ var xhsExtBackground = (() => {
       if (run) await tx("runs", "readwrite", (s) => s.put({ ...run, summary, endedAt: (/* @__PURE__ */ new Date()).toISOString() }));
     }
     async exportJson() {
-      const [posts, decisions, actions, drafts, runs] = await Promise.all([
+      const [posts, decisions, actions, drafts, runs, interactions] = await Promise.all([
         txAll("posts", (s) => s.getAll()),
         txAll("decisions", (s) => s.getAll()),
         txAll("actions", (s) => s.getAll()),
         txAll("drafts", (s) => s.getAll()),
-        txAll("runs", (s) => s.getAll())
+        txAll("runs", (s) => s.getAll()),
+        txAll("post_interactions", (s) => s.getAll())
       ]);
-      return JSON.stringify({ posts, decisions, actions, drafts, runs }, null, 2);
+      return JSON.stringify({ posts, decisions, actions, drafts, runs, interactions }, null, 2);
+    }
+    // ---- 帖子互动记录（跨任务去重） ----
+    async getPostInteraction(postKey) {
+      const row = await tx("post_interactions", "readonly", (s) => s.get(postKey));
+      return row ?? null;
+    }
+    /** 是否已互动过（整帖跳过判定） */
+    async hasInteracted(postKey) {
+      return await this.getPostInteraction(postKey) !== null;
+    }
+    /**
+     * 记录一次互动：不存在则新建；已存在则合并 actions（并集），保留首次时间。
+     * 返回值用于加入同步 outbox。
+     */
+    async recordPostInteraction(record) {
+      const doneAt = record.doneAt ?? (/* @__PURE__ */ new Date()).toISOString();
+      const existing = await this.getPostInteraction(record.postKey);
+      const merged = existing ? {
+        ...existing,
+        title: record.title || existing.title,
+        authorName: record.authorName || existing.authorName,
+        noteHref: record.noteHref ?? existing.noteHref,
+        noteId: record.noteId ?? existing.noteId,
+        actions: { ...existing.actions, ...record.actions },
+        lastDoneAt: doneAt
+      } : {
+        postKey: record.postKey,
+        noteId: record.noteId,
+        title: record.title,
+        authorName: record.authorName,
+        noteHref: record.noteHref,
+        actions: { ...record.actions },
+        firstDoneAt: doneAt,
+        lastDoneAt: doneAt,
+        syncedAt: null
+      };
+      await tx("post_interactions", "readwrite", (s) => s.put(merged));
+      return merged;
+    }
+    /** 未同步的互动记录（同步 outbox 补报用） */
+    async listUnsyncedInteractions(limit = 500) {
+      const all = await txAll("post_interactions", (s) => s.getAll());
+      return all.filter((r) => !r.syncedAt).slice(0, limit);
+    }
+    async markInteractionSynced(postKey, syncedAt = (/* @__PURE__ */ new Date()).toISOString()) {
+      const row = await this.getPostInteraction(postKey);
+      if (row) await tx("post_interactions", "readwrite", (s) => s.put({ ...row, syncedAt }));
+    }
+    /**
+     * 合并服务器返回的已互动集合：本地没有的写入（视为已同步），已有的只补字段。
+     * 返回新增（被跳过）的帖子数。
+     */
+    async mergeRemoteInteractions(remote) {
+      const entries = Object.entries(remote);
+      if (!entries.length) return 0;
+      const db = await openDB();
+      let added = 0;
+      await new Promise((resolve, reject) => {
+        const transaction = db.transaction("post_interactions", "readwrite");
+        const store3 = transaction.objectStore("post_interactions");
+        for (const [postKey, info] of entries) {
+          const getReq = store3.get(postKey);
+          getReq.onsuccess = () => {
+            const existing = getReq.result;
+            if (existing) {
+              store3.put({
+                ...existing,
+                actions: { ...existing.actions, ...info.actions ?? {} },
+                syncedAt: existing.syncedAt ?? info.lastDoneAt ?? (/* @__PURE__ */ new Date()).toISOString()
+              });
+            } else {
+              added += 1;
+              const at = info.lastDoneAt ?? (/* @__PURE__ */ new Date()).toISOString();
+              store3.put({
+                postKey,
+                noteId: postKey.startsWith("xhs:") ? postKey.slice(4) : null,
+                title: "",
+                authorName: "",
+                noteHref: null,
+                actions: { ...info.actions ?? {} },
+                firstDoneAt: at,
+                lastDoneAt: at,
+                syncedAt: at
+              });
+            }
+          };
+        }
+        transaction.oncomplete = () => resolve();
+        transaction.onerror = () => reject(transaction.error);
+      });
+      db.close();
+      return added;
     }
   };
 
@@ -5056,6 +5169,58 @@ var xhsExtBackground = (() => {
       }
     }
     return { sent, failed };
+  }
+
+  // extension/src/shared/post-sync.ts
+  function baseUrl(config, endpointOverride) {
+    const base = endpointOverride?.trim() || config.endpoint;
+    return `${base.replace(/\/$/, "")}/api/v1/posts`;
+  }
+  async function request(url, config, body, fetchImpl = fetch) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), config.timeoutMs || 1e4);
+    try {
+      const response = await fetchImpl(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${config.token}` },
+        body: JSON.stringify(body),
+        signal: controller.signal
+      });
+      if (!response.ok) {
+        const text = await response.text().catch(() => "");
+        return { ok: false, status: response.status, error: `HTTP ${response.status}: ${text.slice(0, 200)}` };
+      }
+      const data = await response.json().catch(() => void 0);
+      return { ok: true, status: response.status, data };
+    } catch (err) {
+      return { ok: false, error: err.message };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  async function pushInteractions(config, records, endpointOverride, fetchImpl) {
+    if (!records.length) return { ok: true };
+    const items = records.map((r) => ({
+      postKey: r.postKey,
+      noteId: r.noteId,
+      title: r.title,
+      authorName: r.authorName,
+      noteHref: r.noteHref,
+      actions: r.actions,
+      doneAt: r.lastDoneAt
+    }));
+    const result = await request(baseUrl(config, endpointOverride) + "/interactions", config, { items }, fetchImpl);
+    return { ok: result.ok, status: result.status, error: result.error };
+  }
+  async function checkRemote(config, postKeys, endpointOverride, fetchImpl) {
+    if (!postKeys.length) return { ok: true, done: {} };
+    const result = await request(
+      baseUrl(config, endpointOverride) + "/check",
+      config,
+      { postKeys },
+      fetchImpl
+    );
+    return result.ok ? { ok: true, done: result.data?.done ?? {} } : { ok: false, error: result.error };
   }
 
   // src/lead/ai.ts
@@ -5281,9 +5446,9 @@ var xhsExtBackground = (() => {
   function tx2(store3, mode, fn) {
     return openDB2().then((db) => new Promise((resolve, reject) => {
       const transaction = db.transaction(store3, mode);
-      const request = fn(transaction.objectStore(store3));
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error);
+      const request2 = fn(transaction.objectStore(store3));
+      request2.onsuccess = () => resolve(request2.result);
+      request2.onerror = () => reject(request2.error);
       transaction.oncomplete = () => db.close();
     }));
   }
@@ -6272,6 +6437,12 @@ var xhsExtBackground = (() => {
         return;
       }
       void flushReporting().catch(() => void 0);
+      if (!state.dedupSynced) {
+        state.dedupSynced = true;
+        await saveStepState2(state);
+        await syncInteractionsAtStart(state);
+        await saveStepState2(state);
+      }
       const { state: pageState } = await sendC(state, tab.id, { type: "DETECT_STATE" });
       if (pageState === "captcha" || pageState === "login") {
         log2(state, "warn", "pause", `\u9875\u9762\u72B6\u6001 ${pageState}\uFF0C\u4EFB\u52A1\u6682\u505C\u7B49\u5F85\u4EBA\u5DE5\u5904\u7406`);
@@ -6404,6 +6575,15 @@ var xhsExtBackground = (() => {
         return;
       }
       await saveStepState2(state);
+      if (config.dedup.enabled) {
+        const postKey = postKeyOf(card, item.cardHash);
+        if (await store2.hasInteracted(postKey)) {
+          state.summary.cardsSkippedDuplicate += 1;
+          log2(state, "info", "filter", `\u5DF2\u4E92\u52A8\u8FC7\uFF0C\u8DF3\u8FC7\uFF1A${truncate(card.title, 30)}`, { postKey });
+          await saveStepState2(state);
+          return;
+        }
+      }
       const isNew = await store2.registerPost(card, item.cardHash);
       if (!isNew) {
         state.summary.cardsSkippedDuplicate += 1;
@@ -6481,7 +6661,8 @@ var xhsExtBackground = (() => {
         title: card.title,
         authorName: card.authorName,
         authorHref: card.authorHref,
-        noteHref: card.noteHref
+        noteHref: card.noteHref,
+        noteId: card.noteId ?? null
       })));
       if (config.ai.autoComment && config.task.stage === 3 && card.noteHref && policy.canDraftComment(decision) && decision.comment_draft) {
         state.pendingActions.push({
@@ -6492,6 +6673,7 @@ var xhsExtBackground = (() => {
           authorName: card.authorName,
           authorHref: card.authorHref,
           noteHref: card.noteHref,
+          noteId: card.noteId ?? null,
           commentText: decision.comment_draft
         });
         log2(state, "warn", "comment", "\u81EA\u52A8\u8BC4\u8BBA\u5DF2\u5F00\u542F\uFF1A\u5C06\u6253\u5F00\u5E16\u5B50\u8BE6\u60C5\u9875\u53D1\u5E03\u8BC4\u8BBA\uFF08\u8BF7\u786E\u8BA4\u5E73\u53F0\u653F\u7B56\u5141\u8BB8\uFF09");
@@ -6613,8 +6795,48 @@ var xhsExtBackground = (() => {
       await saveStepState2(state);
     }
     state.activeAction.done = true;
+    await recordBatchInteraction(state, task, result.results ?? []);
     log2(state, "info", "action", `\u6279\u6B21\u6267\u884C\u5B8C\u6210\uFF1A${actions.map((a) => a.action).join("\u2192")}\u300C${truncate(task.title, 25)}\u300D`);
     await saveStepState2(state);
+  }
+  async function recordBatchInteraction(state, task, results) {
+    const done = {};
+    for (const item of results) {
+      const r = item.result ?? {};
+      if (item.action === "comment") {
+        if (r.ok) done.comment = true;
+      } else if (r.outcome === "confirmed" || r.outcome === "already") {
+        done[item.action] = true;
+      }
+    }
+    if (!Object.keys(done).length) return;
+    try {
+      const postKey = postKeyOf({ noteHref: task.noteHref, noteId: task.noteId ?? noteIdFromHref(task.noteHref) }, task.cardHash);
+      const record = await store2.recordPostInteraction({
+        postKey,
+        noteId: task.noteId ?? noteIdFromHref(task.noteHref),
+        title: task.title,
+        authorName: task.authorName,
+        noteHref: task.noteHref,
+        actions: done
+      });
+      log2(state, "info", "dedup", `\u5DF2\u8BB0\u5F55\u4E92\u52A8\uFF1A${postKey}\uFF08${Object.keys(done).join("/")}\uFF09`);
+      const config = await getConfig();
+      if (config.dedup.enabled) {
+        const rc = reportingConfig2(config);
+        if (rc) {
+          const pushed = await pushInteractions(rc, [record], config.dedup.endpoint || void 0);
+          if (pushed.ok) {
+            await store2.markInteractionSynced(postKey);
+            log2(state, "info", "dedup", "\u4E92\u52A8\u8BB0\u5F55\u5DF2\u540C\u6B65\u5230\u670D\u52A1\u5668");
+          } else {
+            log2(state, "warn", "dedup", `\u4E92\u52A8\u8BB0\u5F55\u540C\u6B65\u5931\u8D25\uFF08\u4FDD\u7559\u672C\u5730\u8BB0\u5F55\uFF0C\u4E0B\u6B21\u4EFB\u52A1\u5F00\u59CB\u8865\u62A5\uFF09\uFF1A${pushed.error ?? "\u672A\u77E5\u9519\u8BEF"}`);
+          }
+        }
+      }
+    } catch (err) {
+      log2(state, "warn", "dedup", `\u4E92\u52A8\u8BB0\u5F55\u5199\u5165\u5931\u8D25\uFF08\u4E0D\u5F71\u54CD\u4EFB\u52A1\uFF09\uFF1A${err.message}`);
+    }
   }
   function reportingConfig2(config) {
     const { reporting } = config;
@@ -6674,6 +6896,37 @@ var xhsExtBackground = (() => {
     const rc = reportingConfig2(await getConfig());
     if (!rc) return;
     await flush(rc);
+  }
+  async function syncInteractionsAtStart(state) {
+    try {
+      const config = await getConfig();
+      if (!config.dedup.enabled) return;
+      const rc = reportingConfig2(config);
+      if (!rc) return;
+      const endpoint = config.dedup.endpoint || void 0;
+      const unsynced = await store2.listUnsyncedInteractions();
+      if (unsynced.length) {
+        const pushed = await pushInteractions(rc, unsynced, endpoint);
+        if (pushed.ok) {
+          for (const record of unsynced) await store2.markInteractionSynced(record.postKey);
+          log2(state, "info", "dedup", `\u8865\u62A5 ${unsynced.length} \u6761\u672A\u540C\u6B65\u4E92\u52A8\u8BB0\u5F55`);
+        } else {
+          log2(state, "warn", "dedup", `\u8865\u62A5\u4E92\u52A8\u8BB0\u5F55\u5931\u8D25\uFF08\u4E0D\u5F71\u54CD\u4EFB\u52A1\uFF09\uFF1A${pushed.error ?? "\u672A\u77E5\u9519\u8BEF"}`);
+        }
+      }
+      const keys = state.queue.map((q) => postKeyOf({ noteHref: q.noteHref }, q.cardHash)).slice(0, 500);
+      if (keys.length) {
+        const remote = await checkRemote(rc, keys, endpoint);
+        if (remote.ok && remote.done && Object.keys(remote.done).length) {
+          const added = await store2.mergeRemoteInteractions(remote.done);
+          log2(state, "info", "dedup", `\u670D\u52A1\u5668\u5DF2\u6709 ${Object.keys(remote.done).length} \u4E2A\u5E16\u5B50\u4E92\u52A8\u8BB0\u5F55\uFF0C\u672C\u5730\u65B0\u589E ${added} \u6761`);
+        } else if (!remote.ok) {
+          log2(state, "warn", "dedup", `\u62C9\u53D6\u670D\u52A1\u5668\u4E92\u52A8\u8BB0\u5F55\u5931\u8D25\uFF0C\u672C\u8F6E\u53EA\u6309\u672C\u5730\u53BB\u91CD\uFF1A${remote.error ?? "\u672A\u77E5\u9519\u8BEF"}`);
+        }
+      }
+    } catch (err) {
+      log2(state, "warn", "dedup", `\u4E92\u52A8\u8BB0\u5F55\u540C\u6B65\u51FA\u9519\uFF08\u4E0D\u5F71\u54CD\u4EFB\u52A1\uFF09\uFF1A${err.message}`);
+    }
   }
   function summaryForNotify(state) {
     const s = state.summary;

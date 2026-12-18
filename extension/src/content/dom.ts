@@ -102,6 +102,7 @@ export function parseFeedCard(card: Element, index: number): FeedCard | null {
   return {
     index,
     noteHref,
+    noteId: extractNoteId(noteHref ?? '') ?? card.getAttribute('data-note-id'),
     title: truncate(title, 120),
     excerpt: truncate(excerpt, 400),
     authorName: truncate(authorName, 40),

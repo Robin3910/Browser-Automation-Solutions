@@ -160,6 +160,17 @@ export const ConfigSchema = z.object({
     })
     .default({}),
   leadMining: LeadMiningSchema,
+  /**
+   * 跨任务帖子去重：互动完成后记录帖子唯一 ID 并同步到管理后台，
+   * 后续任务遇到已互动过的帖子整帖跳过（服务器不可达时继续跑，只靠本地记录）。
+   */
+  dedup: z
+    .object({
+      enabled: z.boolean().default(true),
+      /** 互动记录接口地址；留空则复用 reporting.endpoint */
+      endpoint: z.string().default(''),
+    })
+    .default({}),
   reporting: z
     .object({
       /** 管理后台地址；留空则不上报（扩展端会在 storage 里填入写死的默认值） */
@@ -265,6 +276,7 @@ export function configTemplate(): string {
         timeoutMs: 10000,
         outboxFile: 'report-outbox.json',
       },
+      dedup: { enabled: true, endpoint: '' },
       notify: {
         enabled: true,
         webhookUrl: '',

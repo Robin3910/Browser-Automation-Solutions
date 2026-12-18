@@ -20,6 +20,8 @@ export interface FeedCard {
   index: number;
   /** 帖子链接（Web 端通常为 /explore/<id>），可能为空 */
   noteHref: string | null;
+  /** 平台帖子唯一 ID（从链接或卡片 data-note-id 解析），跨任务去重用 */
+  noteId?: string | null;
   title: string;
   excerpt: string;
   authorName: string;

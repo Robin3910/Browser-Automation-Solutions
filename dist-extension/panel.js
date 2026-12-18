@@ -4176,6 +4176,15 @@
       keepRuns: external_exports.number().int().min(1).default(3)
     }).default({}),
     leadMining: LeadMiningSchema,
+    /**
+     * 跨任务帖子去重：互动完成后记录帖子唯一 ID 并同步到管理后台，
+     * 后续任务遇到已互动过的帖子整帖跳过（服务器不可达时继续跑，只靠本地记录）。
+     */
+    dedup: external_exports.object({
+      enabled: external_exports.boolean().default(true),
+      /** 互动记录接口地址；留空则复用 reporting.endpoint */
+      endpoint: external_exports.string().default("")
+    }).default({}),
     reporting: external_exports.object({
       /** 管理后台地址；留空则不上报（扩展端会在 storage 里填入写死的默认值） */
       endpoint: external_exports.string().default(""),

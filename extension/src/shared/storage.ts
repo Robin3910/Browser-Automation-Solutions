@@ -124,12 +124,14 @@ export interface PersistedState {
   pendingActions?: Array<{
     action: ActionType; cardHash: string; title: string;
     authorName: string; authorHref: string | null; noteHref: string | null;
+    noteId?: string | null;
     commentText?: string;
   }>;
   /** 当前详情会话：一次打开内执行该帖子的全部动作 */
   activeAction?: {
     action: ActionType; cardHash: string; title: string;
     authorName: string; authorHref: string | null; noteHref: string | null;
+    noteId?: string | null;
     commentText?: string;
     actions?: Array<{ action: 'like' | 'favorite' | 'follow' | 'comment'; text?: string }>;
     /** 详情页动作是否已执行完（下一步返回信息流） */
@@ -139,6 +141,8 @@ export interface PersistedState {
   pendingFollow?: { name: string; cardHash: string };
   /** 连续无新卡片的滚动次数 */
   emptyScrolls?: number;
+  /** 本次运行是否已同步过服务器互动记录（跨任务去重） */
+  dedupSynced?: boolean;
   /** 自动发布的评论数（可选统计字段） */
   commentsPublished?: number;
   /** 最近事件，供 side panel 拉取 */

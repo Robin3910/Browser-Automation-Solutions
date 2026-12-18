@@ -204,6 +204,7 @@ extension/
 
 - 配置与 API 密钥存于 `chrome.storage.local`（仅本机）；审计在 IndexedDB；side panel 可导出脱敏 JSON
 - **数据上报（可选）**：设置抽屉里填「管理后台地址 / 上报 token / 账号」，任务结束（完成或停止）时把本次汇总与帖子级明细上报到管理后台；失败存入 `chrome.storage.local` 的 outbox，后续 alarm 自动补报。manifest 的 `host_permissions` 需包含后台域名。
+- **跨任务帖子去重**：每次点赞/收藏/关注/评论成功后，把帖子唯一 ID（`xhs:<noteId>`，取不到链接 ID 时退回内容哈希）记入 IndexedDB 的 `post_interactions`，并上报 `POST /api/v1/posts/interactions`；任务开始时先补报未同步记录，再用 `POST /api/v1/posts/check` 拉取服务器已互动集合。之后遇到已互动过的帖子**整帖跳过**（永久有效，不再调 AI）。服务器不可达时任务照常运行，只靠本地记录去重。后台可用 `GET /api/v1/posts` 查看、`DELETE /api/v1/posts/{postKey}` 解除记录。
 - 只读取当前小红书标签页的可见内容，不读取其他站点、Cookie 或历史
 - API 请求由 background 发起（规避页面 CSP/CORS），host_permissions 仅小红书域名与 AI API 域名
 - 出现验证码/登录失效/动作状态不确定时自动暂停；停止后丢弃待执行队列，不自动重试上一次点击

@@ -7,13 +7,14 @@ import { ConfigSchema } from '../../../src/config-schema';
 import type { AppConfig } from '../../../src/config-schema';
 import { AIClient, AIError, PROMPT_VERSION } from '../../../src/ai';
 import { PolicyEngine } from '../../../src/policy';
-import { postTextHash, truncate, nowIso } from '../shared/utils-browser';
+import { postTextHash, truncate, nowIso, postKeyOf, noteIdFromHref } from '../shared/utils-browser';
 import type { AIDecision, ActionType, AppEvent, FeedCard } from '../../../src/types';
 import type { AuditPort } from '../shared/audit-port';
 import { IDBAuditStore } from '../shared/idb-audit';
 import { appendEvent, emptyState, getConfig, getState, saveState, type PersistedState } from '../shared/storage';
 import type { CollectCardsResponse, ExtMessage } from '../shared/messages';
 import { flush as flushOutbox, submit as submitReport, type ReportingConfig } from '../shared/reporter';
+import { pushInteractions, checkRemote } from '../shared/post-sync';
 import { handleLeadMessage, onLeadAlarm } from './lead';
 import { buildReport } from '../../../src/reporter/build';
 import type { ReportRunStatus } from '../../../src/reporter/schema';
@@ -129,6 +130,13 @@ export async function step(): Promise<void> {
     }
     // 顺带补报 outbox 里积压的数据（失败不影响任务）
     void flushReporting().catch(() => undefined);
+    // 本次运行首次进入时同步互动记录（补报 + 拉取服务器集合）；服务器不可达只记日志
+    if (!state.dedupSynced) {
+      state.dedupSynced = true;
+      await saveStepState(state);
+      await syncInteractionsAtStart(state);
+      await saveStepState(state);
+    }
 
     // 0) 页面状态检查：验证码/登录失效 → 暂停
     const { state: pageState } = await sendC<{ state: string }>(state, tab.id, { type: 'DETECT_STATE' });
@@ -280,6 +288,17 @@ export async function step(): Promise<void> {
     }
     await saveStepState(state);
 
+    // 跨任务去重：该帖子此前已互动过（本地记录 / 服务器同步集合）→ 整帖跳过，不调 AI
+    if (config.dedup.enabled) {
+      const postKey = postKeyOf(card, item.cardHash);
+      if (await (store as IDBAuditStore).hasInteracted(postKey)) {
+        state.summary.cardsSkippedDuplicate += 1;
+        log(state, 'info', 'filter', `已互动过，跳过：${truncate(card.title, 30)}`, { postKey });
+        await saveStepState(state);
+        return;
+      }
+    }
+
     const isNew = await store.registerPost(card, item.cardHash);
     if (!isNew) {
       state.summary.cardsSkippedDuplicate += 1;
@@ -367,7 +386,7 @@ export async function step(): Promise<void> {
     state.pendingActions ??= [];
     state.pendingActions.push(...verdict.approved.map((action) => ({
       action, cardHash: item.cardHash, title: card.title,
-      authorName: card.authorName, authorHref: card.authorHref, noteHref: card.noteHref,
+      authorName: card.authorName, authorHref: card.authorHref, noteHref: card.noteHref, noteId: card.noteId ?? null,
     })));
 
     // 自动发布评论（显式开关）：放在互动动作之后，避免评论失败阻塞点赞/收藏/关注
@@ -375,7 +394,7 @@ export async function step(): Promise<void> {
       state.pendingActions.push({
         action: 'like', // 占位：执行时以 commentText 判定为评论动作
         cardHash: item.cardHash, title: card.title,
-        authorName: card.authorName, authorHref: card.authorHref, noteHref: card.noteHref,
+        authorName: card.authorName, authorHref: card.authorHref, noteHref: card.noteHref, noteId: card.noteId ?? null,
         commentText: decision.comment_draft,
       });
       log(state, 'warn', 'comment', '自动评论已开启：将打开帖子详情页发布评论（请确认平台政策允许）');
@@ -513,8 +532,51 @@ async function executeBatchInDetail(state: PersistedState, config: Awaited<Retur
   }
 
   state.activeAction.done = true;
+  // 跨任务去重：本批次有成功（含已存在）的互动就记录帖子唯一 ID，并尽力同步服务器
+  await recordBatchInteraction(state, task, result.results ?? []);
   log(state, 'info', 'action', `批次执行完成：${actions.map((a) => a.action).join('→')}「${truncate(task.title, 25)}」`);
   await saveStepState(state);
+}
+
+/** 合并本批次成功动作，写入本地互动记录；服务器不可达时只保留本地记录，不影响任务 */
+async function recordBatchInteraction(
+  state: PersistedState,
+  task: NonNullable<PersistedState['activeAction']>,
+  results: Array<{ action: string; result: { outcome?: string; ok?: boolean } }>,
+): Promise<void> {
+  const done: Record<string, boolean> = {};
+  for (const item of results) {
+    const r = item.result ?? {};
+    if (item.action === 'comment') {
+      if (r.ok) done.comment = true;
+    } else if (r.outcome === 'confirmed' || r.outcome === 'already') {
+      done[item.action] = true;
+    }
+  }
+  if (!Object.keys(done).length) return;
+  try {
+    const postKey = postKeyOf({ noteHref: task.noteHref, noteId: task.noteId ?? noteIdFromHref(task.noteHref) }, task.cardHash);
+    const record = await (store as IDBAuditStore).recordPostInteraction({
+      postKey, noteId: task.noteId ?? noteIdFromHref(task.noteHref), title: task.title,
+      authorName: task.authorName, noteHref: task.noteHref, actions: done,
+    });
+    log(state, 'info', 'dedup', `已记录互动：${postKey}（${Object.keys(done).join('/')}）`);
+    const config = await getConfig();
+    if (config.dedup.enabled) {
+      const rc = reportingConfig(config);
+      if (rc) {
+        const pushed = await pushInteractions(rc, [record], config.dedup.endpoint || undefined);
+        if (pushed.ok) {
+          await (store as IDBAuditStore).markInteractionSynced(postKey);
+          log(state, 'info', 'dedup', '互动记录已同步到服务器');
+        } else {
+          log(state, 'warn', 'dedup', `互动记录同步失败（保留本地记录，下次任务开始补报）：${pushed.error ?? '未知错误'}`);
+        }
+      }
+    }
+  } catch (err) {
+    log(state, 'warn', 'dedup', `互动记录写入失败（不影响任务）：${(err as Error).message}`);
+  }
 }
 
 function reportingConfig(config: AppConfig): ReportingConfig | null {
@@ -579,6 +641,47 @@ async function flushReporting(): Promise<void> {
   const rc = reportingConfig(await getConfig());
   if (!rc) return;
   await flushOutbox(rc);
+}
+
+/**
+ * 任务开始前同步一次互动记录：
+ * 1) 把上次没同步成功的记录补报上去；
+ * 2) 拉取服务器已互动集合合并到本地（跨设备去重）。
+ * 服务器不可达时只记日志，任务照常开始（本地记录仍然生效）。
+ */
+async function syncInteractionsAtStart(state: PersistedState): Promise<void> {
+  try {
+    const config = await getConfig();
+    if (!config.dedup.enabled) return;
+    const rc = reportingConfig(config);
+    if (!rc) return;
+    const endpoint = config.dedup.endpoint || undefined;
+    const unsynced = await (store as IDBAuditStore).listUnsyncedInteractions();
+    if (unsynced.length) {
+      const pushed = await pushInteractions(rc, unsynced, endpoint);
+      if (pushed.ok) {
+        for (const record of unsynced) await (store as IDBAuditStore).markInteractionSynced(record.postKey);
+        log(state, 'info', 'dedup', `补报 ${unsynced.length} 条未同步互动记录`);
+      } else {
+        log(state, 'warn', 'dedup', `补报互动记录失败（不影响任务）：${pushed.error ?? '未知错误'}`);
+      }
+    }
+    // 拉取服务器已互动集合：用队列里待处理卡片的 postKey 查询，命中后本地直接跳过
+    const keys = state.queue
+      .map((q) => postKeyOf({ noteHref: q.noteHref }, q.cardHash))
+      .slice(0, 500);
+    if (keys.length) {
+      const remote = await checkRemote(rc, keys, endpoint);
+      if (remote.ok && remote.done && Object.keys(remote.done).length) {
+        const added = await (store as IDBAuditStore).mergeRemoteInteractions(remote.done);
+        log(state, 'info', 'dedup', `服务器已有 ${Object.keys(remote.done).length} 个帖子互动记录，本地新增 ${added} 条`);
+      } else if (!remote.ok) {
+        log(state, 'warn', 'dedup', `拉取服务器互动记录失败，本轮只按本地去重：${remote.error ?? '未知错误'}`);
+      }
+    }
+  } catch (err) {
+    log(state, 'warn', 'dedup', `互动记录同步出错（不影响任务）：${(err as Error).message}`);
+  }
 }
 
 /** 任务统计摘要（推送用） */
