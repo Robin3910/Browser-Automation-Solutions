@@ -62,6 +62,7 @@
     <button data-tab="overview" class="active">总览</button>
     <button data-tab="runs">运行记录</button>
     <button data-tab="actions">动作明细</button>
+    <button data-tab="posts">已互动帖子</button>
     <button data-tab="accounts">账号</button>
     <button data-tab="leads">线索</button>
   </div>
@@ -160,6 +161,37 @@
       <div class="pager">
         <span id="actPageInfo"></span>
         <button id="actPrev">上一页</button><button id="actNext">下一页</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- 已互动帖子（跨任务去重记录） -->
+  <section id="tab-posts" class="hidden">
+    <div class="card">
+      <h2>筛选</h2>
+      <div class="filters">
+        <select id="postAccount"><option value="">全部账号</option></select>
+        <input type="search" id="postSearch" placeholder="帖子 ID / 标题 / 作者" />
+        <input type="date" id="postFrom" /> <span class="muted">至</span> <input type="date" id="postTo" />
+        <button id="postRefresh" style="border:1px solid var(--line);background:#fff;border-radius:8px;padding:6px 12px;cursor:pointer">查询</button>
+      </div>
+      <div class="muted" style="margin-top:8px">
+        这些帖子已经在任务中互动过（点赞/收藏/关注/评论），后续任务遇到会整帖跳过。
+        点「解除」后该帖子允许重新互动（只影响所选账号）。
+      </div>
+    </div>
+    <div class="card">
+      <h2>已互动帖子</h2>
+      <table>
+        <thead><tr>
+          <th>最近互动</th><th>账号</th><th>帖子</th><th>作者</th>
+          <th>动作</th><th>首次互动</th><th>帖子 ID</th><th></th>
+        </tr></thead>
+        <tbody id="postRows"></tbody>
+      </table>
+      <div class="pager">
+        <span id="postPageInfo"></span>
+        <button id="postPrev">上一页</button><button id="postNext">下一页</button>
       </div>
     </div>
   </section>
@@ -524,12 +556,54 @@ $('leadPrev').onclick = () => { leadState.page -= 1; loadLeads(); };
 $('leadNext').onclick = () => { leadState.page += 1; loadLeads(); };
 $('leadExport').onclick = () => { location.href = '/api/v1/leads/export.csv?' + leadQs(); };
 
+// ---------- 已互动帖子 ----------
+const postState = { page: 1, pageSize: 50 };
+const ACTION_LABEL = { like: '点赞', favorite: '收藏', follow: '关注', comment: '评论' };
+function postQs() {
+  const qs = new URLSearchParams({ page: postState.page, pageSize: postState.pageSize });
+  if ($('postAccount').value) qs.set('account', $('postAccount').value);
+  if ($('postSearch').value.trim()) qs.set('q', $('postSearch').value.trim());
+  if ($('postFrom').value) qs.set('dateFrom', $('postFrom').value);
+  if ($('postTo').value) qs.set('dateTo', $('postTo').value + 'T23:59:59');
+  return qs;
+}
+async function loadPosts() {
+  const data = await api('/api/v1/posts?' + postQs());
+  $('postRows').innerHTML = data.items.map((p) => {
+    const acts = Object.entries(p.actions || {}).filter(([, v]) => v)
+      .map(([k]) => `<span class="badge">${ACTION_LABEL[k] || esc(k)}</span>`).join(' ') || '<span class="muted">—</span>';
+    return `<tr>
+      <td>${fmtShort(p.last_done_at)}</td>
+      <td>${esc(p.account_id)}</td>
+      <td>${esc(p.title || '（无标题）')}</td>
+      <td>${esc(p.author_name || '')}</td>
+      <td>${acts}</td>
+      <td>${fmtShort(p.first_done_at)}</td>
+      <td class="muted">${esc(p.post_key)}</td>
+      <td><span class="link" data-post="${esc(p.post_key)}" data-account="${esc(p.account_id)}">解除</span></td>
+    </tr>`;
+  }).join('') || '<tr><td colspan="8" class="muted">暂无已互动帖子</td></tr>';
+  const pages = Math.max(1, Math.ceil(data.total / postState.pageSize));
+  $('postPageInfo').textContent = `第 ${postState.page} / ${pages} 页 · 共 ${data.total} 条`;
+  $('postPrev').disabled = postState.page <= 1;
+  $('postNext').disabled = postState.page >= pages;
+  document.querySelectorAll('[data-post]').forEach((el) => {
+    el.onclick = async () => {
+      if (!confirm(`解除后该帖子会被重新互动：\n${el.dataset.post}\n是否继续？`)) return;
+      const res = await fetch(`/api/v1/posts/${encodeURIComponent(el.dataset.post)}?account=${encodeURIComponent(el.dataset.account)}`, { method: 'DELETE' });
+      if (res.status === 401) { location.href = '/login'; return; }
+      if (!res.ok) { alert('解除失败：HTTP ' + res.status); return; }
+      await loadPosts();
+    };
+  });
+}
+
 // ---------- tabs ----------
-const loaders = { overview: loadOverview, runs: loadRuns, actions: loadActions, accounts: () => loadAccounts([]), leads: () => { loadLeadStats(); loadLeads(); } };
+const loaders = { overview: loadOverview, runs: loadRuns, actions: loadActions, posts: loadPosts, accounts: () => loadAccounts([]), leads: () => { loadLeadStats(); loadLeads(); } };
 document.querySelectorAll('.tabs button').forEach((btn) => {
   btn.onclick = () => {
     document.querySelectorAll('.tabs button').forEach((b) => b.classList.toggle('active', b === btn));
-    for (const tab of ['overview', 'runs', 'actions', 'accounts', 'leads']) {
+    for (const tab of ['overview', 'runs', 'actions', 'posts', 'accounts', 'leads']) {
       $('tab-' + tab).classList.toggle('hidden', tab !== btn.dataset.tab);
     }
     loaders[btn.dataset.tab]?.();
@@ -546,8 +620,11 @@ $('actRefresh').onclick = () => { actState.page = 1; loadActions(); };
 $('actPrev').onclick = () => { actState.page -= 1; loadActions(); };
 $('actNext').onclick = () => { actState.page += 1; loadActions(); };
 $('actExport').onclick = () => { location.href = '/api/v1/export.csv?' + actQs(); };
+$('postRefresh').onclick = () => { postState.page = 1; loadPosts(); };
+$('postPrev').onclick = () => { postState.page -= 1; loadPosts(); };
+$('postNext').onclick = () => { postState.page += 1; loadPosts(); };
 
-loadAccounts([$('ovAccount'), $('runAccount'), $('actAccount')]);
+loadAccounts([$('ovAccount'), $('runAccount'), $('actAccount'), $('postAccount')]);
 loadOverview();
 </script>
 </body>
