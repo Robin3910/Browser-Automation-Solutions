@@ -38,7 +38,18 @@ test('pushInteractions 发送到 /api/v1/posts/interactions 并带 Bearer token'
   expect(calls[0]!.url).toBe('https://admin.example.com/api/v1/posts/interactions');
   expect((calls[0]!.init?.headers as Record<string, string>).Authorization).toBe('Bearer test-token');
   const body = JSON.parse(String(calls[0]!.init?.body));
+  expect(body.accountId).toBe('acc-01');
   expect(body.items[0]).toMatchObject({ postKey: 'xhs:abc123', actions: { like: true, comment: true } });
+});
+
+test('checkRemote 带上当前账号，避免查到其他账号的记录', async () => {
+  let body: Record<string, unknown> = {};
+  const fakeFetch = (async (_url: string, init?: RequestInit) => {
+    body = JSON.parse(String(init?.body));
+    return new Response('{}', { status: 200 });
+  }) as unknown as typeof fetch;
+  await checkRemote(config, ['xhs:abc123'], undefined, fakeFetch);
+  expect(body).toEqual({ accountId: 'acc-01', postKeys: ['xhs:abc123'] });
 });
 
 test('dedup.endpoint 覆盖时使用该地址', async () => {

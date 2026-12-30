@@ -69,7 +69,7 @@ export async function pushInteractions(
     actions: r.actions,
     doneAt: r.lastDoneAt,
   }));
-  const result = await request(baseUrl(config, endpointOverride) + '/interactions', config, { items }, fetchImpl);
+  const result = await request(baseUrl(config, endpointOverride) + '/interactions', config, { accountId: config.accountId, items }, fetchImpl);
   return { ok: result.ok, status: result.status, error: result.error };
 }
 
@@ -82,7 +82,7 @@ export async function checkRemote(
 ): Promise<{ ok: boolean; done?: Record<string, RemoteInteractionInfo>; error?: string }> {
   if (!postKeys.length) return { ok: true, done: {} };
   const result = await request<{ done?: Record<string, RemoteInteractionInfo> }>(
-    baseUrl(config, endpointOverride) + '/check', config, { postKeys }, fetchImpl,
+    baseUrl(config, endpointOverride) + '/check', config, { accountId: config.accountId, postKeys }, fetchImpl,
   );
   return result.ok ? { ok: true, done: result.data?.done ?? {} } : { ok: false, error: result.error };
 }

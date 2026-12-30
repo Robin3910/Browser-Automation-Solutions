@@ -5209,7 +5209,7 @@ var xhsExtBackground = (() => {
       actions: r.actions,
       doneAt: r.lastDoneAt
     }));
-    const result = await request(baseUrl(config, endpointOverride) + "/interactions", config, { items }, fetchImpl);
+    const result = await request(baseUrl(config, endpointOverride) + "/interactions", config, { accountId: config.accountId, items }, fetchImpl);
     return { ok: result.ok, status: result.status, error: result.error };
   }
   async function checkRemote(config, postKeys, endpointOverride, fetchImpl) {
@@ -5217,7 +5217,7 @@ var xhsExtBackground = (() => {
     const result = await request(
       baseUrl(config, endpointOverride) + "/check",
       config,
-      { postKeys },
+      { accountId: config.accountId, postKeys },
       fetchImpl
     );
     return result.ok ? { ok: true, done: result.data?.done ?? {} } : { ok: false, error: result.error };
@@ -6534,6 +6534,7 @@ var xhsExtBackground = (() => {
           return;
         }
         const result = await sendC(state, tab.id, { type: "COLLECT_CARDS" });
+        let newCards = 0;
         for (const card2 of result.cards) {
           const hash = postTextHash(card2);
           if (state.processed.includes(hash)) continue;
@@ -6541,17 +6542,23 @@ var xhsExtBackground = (() => {
           state.queue.push({ cardHash: hash, noteHref: card2.noteHref });
           state.cardsCache ??= {};
           state.cardsCache[hash] = card2;
+          newCards += 1;
         }
-        if (result.cards.length === 0 || state.queue.length === 0) {
+        if (newCards === 0) {
           state.emptyScrolls = (state.emptyScrolls ?? 0) + 1;
-          if (state.emptyScrolls >= 3) {
-            log2(state, "info", "feed", "\u8FDE\u7EED\u591A\u5C4F\u65E0\u65B0\u5361\u7247\uFF0C\u56DE\u5230\u9876\u90E8\u91CD\u65B0\u6D4F\u89C8");
-            await send(tab.id, { type: "SCROLL_TO_TOP" }).catch(() => void 0);
-            state.emptyScrolls = 0;
-          } else {
-            log2(state, "info", "feed", `\u672C\u5C4F\u65E0\u65B0\u5361\u7247\uFF0C\u6EDA\u52A8\u52A0\u8F7D\u4E0B\u4E00\u5C4F\uFF08${state.emptyScrolls}/3\uFF09`);
-            await sendC(state, tab.id, { type: "SCROLL_ONCE", pauseMs: config.task.scrollPauseMs });
+          const maxEmptyScrolls = config.task.maxEmptyScrolls;
+          const diagnosis = `DOM\u5361\u7247=${result.totalCards}\uFF0C\u89E3\u6790\u6210\u529F=${result.cards.length}\uFF0C\u89E3\u6790\u5931\u8D25=${result.failedParses}\uFF0C\u65B0\u589E=${newCards}\uFF0C\u9875\u9762\u72B6\u6001=${result.pageState}`;
+          if (state.emptyScrolls >= maxEmptyScrolls) {
+            log2(state, "info", "run", `\u8FDE\u7EED${maxEmptyScrolls}\u6B21\u6EDA\u52A8\u65E0\u65B0\u5361\u7247\uFF08${diagnosis}\uFF09\uFF0C\u4EFB\u52A1\u7ED3\u675F`);
+            state.state = "finished";
+            await saveStepState2(state);
+            await store2.finishRun(state.runId, state.summary);
+            await reportRun(state, config, "finished");
+            await pushNotify(state, "finished", "\u4FE1\u606F\u6D41\u5DF2\u65E0\u65B0\u5361\u7247");
+            return;
           }
+          log2(state, "info", "feed", `\u672C\u5C4F\u65E0\u65B0\u5361\u7247\uFF0C\u6EDA\u52A8\u52A0\u8F7D\u4E0B\u4E00\u5C4F\uFF08${state.emptyScrolls}/${maxEmptyScrolls}\uFF09\uFF1B${diagnosis}`);
+          await sendC(state, tab.id, { type: "SCROLL_ONCE", pauseMs: config.task.scrollPauseMs });
         } else {
           state.emptyScrolls = 0;
         }

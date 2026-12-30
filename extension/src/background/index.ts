@@ -246,6 +246,7 @@ export async function step(): Promise<void> {
         return;
       }
       const result = await sendC<CollectCardsResponse>(state, tab.id, { type: 'COLLECT_CARDS' });
+      let newCards = 0;
       for (const card of result.cards) {
         const hash = postTextHash(card);
         if (state.processed.includes(hash)) continue;
@@ -253,18 +254,23 @@ export async function step(): Promise<void> {
         state.queue.push({ cardHash: hash, noteHref: card.noteHref });
         state.cardsCache ??= {};
         state.cardsCache[hash] = card;
+        newCards += 1;
       }
-      if (result.cards.length === 0 || state.queue.length === 0) {
+      if (newCards === 0) {
         state.emptyScrolls = (state.emptyScrolls ?? 0) + 1;
-        // 连续多屏无新卡片：回到顶部重新浏览，累计扫描数不清零
-        if (state.emptyScrolls >= 3) {
-          log(state, 'info', 'feed', '连续多屏无新卡片，回到顶部重新浏览');
-          await send(tab.id, { type: 'SCROLL_TO_TOP' }).catch(() => undefined);
-          state.emptyScrolls = 0;
-        } else {
-          log(state, 'info', 'feed', `本屏无新卡片，滚动加载下一屏（${state.emptyScrolls}/3）`);
-          await sendC(state, tab.id, { type: 'SCROLL_ONCE', pauseMs: config.task.scrollPauseMs });
+        const maxEmptyScrolls = config.task.maxEmptyScrolls;
+        const diagnosis = `DOM卡片=${result.totalCards}，解析成功=${result.cards.length}，解析失败=${result.failedParses}，新增=${newCards}，页面状态=${result.pageState}`;
+        if (state.emptyScrolls >= maxEmptyScrolls) {
+          log(state, 'info', 'run', `连续${maxEmptyScrolls}次滚动无新卡片（${diagnosis}），任务结束`);
+          state.state = 'finished';
+          await saveStepState(state);
+          await store.finishRun(state.runId, state.summary);
+          await reportRun(state, config, 'finished');
+          await pushNotify(state, 'finished', '信息流已无新卡片');
+          return;
         }
+        log(state, 'info', 'feed', `本屏无新卡片，滚动加载下一屏（${state.emptyScrolls}/${maxEmptyScrolls}）；${diagnosis}`);
+        await sendC(state, tab.id, { type: 'SCROLL_ONCE', pauseMs: config.task.scrollPauseMs });
       } else {
         state.emptyScrolls = 0;
       }
